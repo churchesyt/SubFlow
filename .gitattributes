@@ -1,0 +1,4 @@
+/gradlew text eol=lf
+/gradlew.bat text eol=crlf
+/.github/workflows/*.yml text eol=lf
+/scripts/*.sh text eol=lf

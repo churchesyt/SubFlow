@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">SubFlow</string>
+    <color name="launcher_background">#542A89</color>
+    <style name="Theme.SubFlow" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#100D18</item>
+    </style>
+</resources>

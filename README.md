@@ -35,45 +35,6 @@ El flujo **Android APK** corre al abrir o actualizar un pull request, al hacer p
 
 El CI ejecuta las pruebas de parsers y traducción sin descargar modelos. La prueba de inferencia con los pesos de Opus-MT es opcional y puedes ejecutarla con los pasos de la sección correspondiente.
 
-### Configurar una publicación firmada
-
-Si ya distribuiste una versión firmada de SubFlow, conserva su clave para que Android acepte las actualizaciones. Para una primera publicación, puedes crear el keystore fuera del repositorio con JDK 17.
-
-~~~powershell
-keytool -genkeypair -keystore "$env:USERPROFILE\subflow-release.p12" -storetype PKCS12 -alias subflow -keyalg RSA -keysize 2048 -validity 10000
-~~~
-
-Añade estos cuatro secretos en **Settings → Secrets and variables → Actions → New repository secret**.
-
-| Secreto | Valor |
-| --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | Contenido del keystore codificado en Base64 |
-| `ANDROID_KEYSTORE_PASSWORD` | Contraseña del keystore |
-| `ANDROID_KEY_ALIAS` | Alias de la clave, por ejemplo `subflow` |
-| `ANDROID_KEY_PASSWORD` | Contraseña de la clave. Con el ejemplo PKCS12, usa la misma del keystore |
-
-Con GitHub CLI autenticado, puedes cargar el archivo como secreto directamente desde PowerShell.
-
-~~~powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\subflow-release.p12")) | gh secret set ANDROID_KEYSTORE_BASE64
-~~~
-
-Guarda una copia privada del keystore y sus contraseñas. GitHub Actions usa su token integrado para publicar. La clave de Gemini se configura en cada instalación de SubFlow.
-
-### Publicar una versión
-
-1. Ajusta `versionName` en `app/build.gradle.kts` y aumenta `versionCode` para cada actualización. La primera versión del proyecto usa `0.1.0`.
-2. Confirma y sube el commit a `main`. Desde ese commit, crea una etiqueta que coincida con `versionName` y súbela.
-
-~~~powershell
-git tag v0.1.0
-git push origin v0.1.0
-~~~
-
-3. Cuando termine el flujo de la etiqueta, descarga la APK de tu arquitectura y `SHA256SUMS.txt` en **Releases**. El flujo también conserva las APK firmadas en **subflow-signed-apks**. Para verificar una descarga en Windows, ejecuta `Get-FileHash .\SubFlow-v0.1.0-arm64-v8a.apk -Algorithm SHA256` y compara con el archivo de sumas.
-
-Una instalación de depuración usa otro certificado de firma. Android exige el mismo certificado para instalar una actualización sobre una app existente.
-
 ## Probar la app
 
 1. Guarda un archivo `prueba.srt` con el ejemplo de abajo. Abre SubFlow y pulsa **Agregar archivos**. También puedes abrir el menú **Compartir con** de tu gestor de archivos y elegir SubFlow.

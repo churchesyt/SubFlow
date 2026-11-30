@@ -170,12 +170,14 @@ class SubtitleTranslatorTest {
         assumeTrue(path != null)
         val directory = File(requireNotNull(path))
         assertTrue(File(directory, OpusModelStore.DECODER).isFile, "Opus smoke assets missing")
-        OpusMtEngine(directory).use { engine ->
-            val options = TranslationOptions()
-            engine.prepare(options)
-            val output = engine.translate(listOf(TranslationUnit(0, "Hello, how are you?")), options).getValue(0)
-            assertTrue(output.contains("Hola", ignoreCase = true), output)
-            assertTrue(listOf("cómo", "qué tal").any { output.contains(it, ignoreCase = true) }, output)
+        for (greedy in listOf(false, true)) {
+            OpusMtEngine(directory, greedy).use { engine ->
+                val options = TranslationOptions()
+                engine.prepare(options)
+                val output = engine.translate(listOf(TranslationUnit(0, "Hello, how are you?")), options).getValue(0)
+                assertTrue(output.contains("Hola", ignoreCase = true), output)
+                assertTrue(listOf("cómo", "qué tal").any { output.contains(it, ignoreCase = true) }, output)
+            }
         }
     }
 

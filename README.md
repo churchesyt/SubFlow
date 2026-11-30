@@ -31,48 +31,31 @@ SubFlow/
 
 ## GitHub Actions
 
-El flujo **Android APK** corre al abrir o actualizar un pull request, al hacer push a `main` o al iniciarlo manualmente desde **Actions**. Descarga las APK desde el artefacto **subflow-debug-apks** y los informes desde **test-reports**. Para instalar en el Infinix Note 30 con Android ARM de 64 bits, elige `app-arm64-v8a-debug.apk`.
+El flujo **Android APK** corre al abrir o actualizar un pull request, al hacer push a cualquier rama o al iniciarlo manualmente desde **Actions**. Descarga las APK desde el artefacto **subflow-debug-apks** y los informes desde **test-reports**. Para instalar en el Infinix Note 30 con Android ARM de 64 bits, elige `app-arm64-v8a-debug.apk`.
 
-El CI ejecuta las pruebas de parsers y traducción sin descargar modelos. La prueba de inferencia con los pesos de Opus-MT es opcional y puedes ejecutarla con los pasos de la sección correspondiente.
+El CI instala Android SDK 36 y Build Tools 35.0.0. Ejecuta las pruebas de parsers, traducción y búsqueda sin descargar modelos. Las pruebas con pesos de Opus-MT y archivos reales de AnimeTosho se activan por separado con rutas locales.
 
-### Configurar una publicación firmada
+### Publicación firmada
 
-Si ya distribuiste una versión firmada de SubFlow, conserva su clave para que Android acepte las actualizaciones. Para una primera publicación, puedes crear el keystore fuera del repositorio con JDK 17.
+En **Settings → Secrets and variables → Actions**, configura estos secretos de repositorio. Si ya tienes los equivalentes con prefijo `ANDROID_`, el workflow también los admite.
 
-~~~powershell
-keytool -genkeypair -keystore "$env:USERPROFILE\subflow-release.p12" -storetype PKCS12 -alias subflow -keyalg RSA -keysize 2048 -validity 10000
-~~~
-
-Añade estos cuatro secretos en **Settings → Secrets and variables → Actions → New repository secret**.
-
-| Secreto | Valor |
+| Secret | Valor |
 | --- | --- |
-| `ANDROID_KEYSTORE_BASE64` | Contenido del keystore codificado en Base64 |
-| `ANDROID_KEYSTORE_PASSWORD` | Contraseña del keystore |
-| `ANDROID_KEY_ALIAS` | Alias de la clave, por ejemplo `subflow` |
-| `ANDROID_KEY_PASSWORD` | Contraseña de la clave. Con el ejemplo PKCS12, usa la misma del keystore |
+| `KEYSTORE_BASE64` | Contenido de tu archivo `.p12` o `.jks`, convertido a Base64 |
+| `KEYSTORE_PASSWORD` | Contraseña del almacén |
+| `KEY_ALIAS` | Alias de la clave que elegiste al generarla |
+| `KEY_PASSWORD` | Contraseña de esa clave. Con PKCS12 normalmente coincide con la del almacén |
 
-Con GitHub CLI autenticado, puedes cargar el archivo como secreto directamente desde PowerShell.
+Guarda el almacén fuera del repositorio. Las claves de Gemini, OpenSubtitles y SubDL se introducen dentro de la app.
 
-~~~powershell
-[Convert]::ToBase64String([IO.File]::ReadAllBytes("$env:USERPROFILE\subflow-release.p12")) | gh secret set ANDROID_KEYSTORE_BASE64
-~~~
+**Sign and publish release** se ejecuta cuando haces push de un tag. En push de rama, pull request o ejecución manual, es normal que aparezca como **Skipped**. El tag debe coincidir con `versionName` en `app/build.gradle.kts` y `versionCode` debe aumentar respecto a la publicación anterior. Por ejemplo, después de subir el commit de la versión actual `0.2.0`, desde ese mismo commit ejecuta:
 
-Guarda una copia privada del keystore y sus contraseñas. GitHub Actions usa su token integrado para publicar. La clave de Gemini se configura en cada instalación de SubFlow.
+```powershell
+git tag -a v0.2.0 -m "SubFlow 0.2.0"
+git push origin v0.2.0
+```
 
-### Publicar una versión
-
-1. Ajusta `versionName` en `app/build.gradle.kts` y aumenta `versionCode` para cada actualización. La primera versión del proyecto usa `0.1.0`.
-2. Confirma y sube el commit a `main`. Desde ese commit, crea una etiqueta que coincida con `versionName` y súbela.
-
-~~~powershell
-git tag v0.1.0
-git push origin v0.1.0
-~~~
-
-3. Cuando termine el flujo de la etiqueta, descarga la APK de tu arquitectura y `SHA256SUMS.txt` en **Releases**. El flujo también conserva las APK firmadas en **subflow-signed-apks**. Para verificar una descarga en Windows, ejecuta `Get-FileHash .\SubFlow-v0.1.0-arm64-v8a.apk -Algorithm SHA256` y compara con el archivo de sumas.
-
-Una instalación de depuración usa otro certificado de firma. Android exige el mismo certificado para instalar una actualización sobre una app existente.
+Tras las pruebas, el flujo firma y verifica las tres APK, genera `SHA256SUMS.txt` y publica los archivos en **Releases**. Las APK debug y de release tienen firmas distintas. Si el teléfono ya tiene una versión con otra firma, usar la debug con el mismo ID de app requiere desinstalar la anterior, lo que borra sus datos locales.
 
 ## Probar la app
 
@@ -87,7 +70,7 @@ Una instalación de depuración usa otro certificado de firma. Android exige el 
 <i>Hello, how are you?</i>
 ~~~
 
-La aplicación conserva copias internas para el historial y la reanudación. El límite de importación es de 12 MiB por archivo.
+La aplicación conserva copias internas para el historial y la reanudación. El límite de importación es de 32 MiB por archivo.
 
 Para quitar una traducción terminada, abre **Historial**, pulsa **Borrar** en esa entrada y confirma. La app elimina su copia interna y conserva los archivos que ya exportaste.
 
@@ -110,6 +93,23 @@ Desde **Historial → Ver y editar → Editar**, elige un modelo descargado y pu
 2. En SubFlow elige **Gemini**, pega la clave y pulsa **Guardar clave**.
 3. Empieza con `gemini-3.1-flash-lite` o indica otro ID disponible en tu proyecto que admita salida estructurada. Las solicitudes se imputan a la cuota del proyecto asociado con la clave. [Documentación de las claves de Gemini](https://ai.google.dev/gemini-api/docs/api-key) · [Ficha de Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite)
 
+## Buscar y descargar subtítulos
+
+1. Abre la pestaña **Buscar**. Introduce título, temporada y episodio. También puedes compartir un video con SubFlow y completar los datos que falten.
+2. En **Proveedores**, activa los servicios que quieras usar. AnimeTosho está habilitado inicialmente y su base `https://feed.animetosho.xyz` se actualiza a `https://feed.animetosho.net` cuando el servicio redirige. Activa OpenSubtitles.com y SubDL por separado e introduce sus claves propias. Las claves se guardan cifradas en el dispositivo. [Feed JSON de AnimeTosho](https://feed.animetosho.net/json/v1/caps) · [OpenSubtitles](https://blog.opensubtitles.com/opensubtitles/how-to-build-a-movie-subtitle-finder-cli-with-python-and-the-open-subtitles-api) · [SubDL](https://subdl.com/api-doc)
+3. Busca y comprueba el nombre del release. TsukiHime está habilitado inicialmente y ofrece pistas sin cuenta. Se prioriza el español y puedes mostrar pistas forzadas o de carteles con la casilla del buscador. Un fallo de un proveedor aparece junto a los resultados de los demás. [API pública de TsukiHime](https://tsukihime.org/api-docs)
+4. Pulsa **Guardar sin traducir** para usar Descargas en Android 10 o posterior. **Elegir ubicación** abre el selector de Android, que también se usa para guardar en Android 8 y 9. **Traducir** añade una pista en otro idioma a la cola. Revisa el idioma y el motor y pulsa el botón de inicio de la cola.
+
+Las descargas XZ y ZIP se abren automáticamente y el resultado se guarda en UTF-8 con el formato detectado. El nombre usa `Serie - S01E04.idioma.ext`. AnimeTosho publica pistas en el detalle del archivo y, para algunos releases de un episodio, en el detalle general. SubFlow lee ambas variantes del JSON y acepta `https://animetosho.net` como alias de la base del feed. El buscador valida los destinos de las redirecciones y aplica límites de 12 MiB a la descarga y de 32 MiB al contenido descomprimido. Las búsquedas exitosas se guardan cinco minutos en memoria. Los proveedores tienen límites independientes y los GET fallidos por cuota o errores transitorios se reintentan con espera.
+
+AnimeTosho y TsukiHime consultan los catálogos del episodio y comprueban títulos alternativos, temporada y número. Si un release está indexado pero no tiene una pista extraída que SubFlow pueda descargar, aparece con ese estado.
+
+Para verificar el buscador sin claves y sin empaquetar una APK, ejecuta en PowerShell con el SDK configurado.
+
+```powershell
+.\gradlew.bat :subtitle:test :translation:test :app:testReleaseUnitTest :app:minifyReleaseWithR8
+```
+
 ## API del parser
 
 ~~~kotlin
@@ -131,11 +131,42 @@ val outputName = subtitle.outputName("episodio.srt") // episodio.es.srt
 - **Gemini** acepta un ID de modelo configurable que admita salida estructurada en `generateContent`. Envía lotes con ID, glosario, tono, género, resumen y una ventana de contexto. Usa traducciones previas ya completadas para ayudar a mantener la terminología. La clave del usuario se guarda mediante `GeminiKeyStore` y se transmite en una cabecera HTTPS. [Salida estructurada de Gemini](https://ai.google.dev/gemini-api/docs/structured-output)
 - **ML Kit** admite los idiomas de origen disponibles en su SDK. Descarga los modelos por idioma bajo demanda y puede limitar la descarga a Wi-Fi. La traducción posterior es local. [Traducción ML Kit en Android](https://developers.google.com/ml-kit/language/translation/android)
 
-La canalización agrupa fragmentos contiguos de una oración y devuelve el texto a sus posiciones originales. Gemini recibe los dos grupos vecinos de cada lado y marcadores de posiciones protegidas. ML Kit tiene activada la opción **Usar subtítulos vecinos como contexto**. Intenta traducir el grupo central con un vecino de cada lado y conserva únicamente el texto central. Si los separadores cambian y la app no puede aislar el resultado, traduce el grupo central de forma independiente. Puedes desactivar la opción en **Preferencias de traducción** para comparar. Los motores locales usan una redistribución por palabras para conservar las divisiones. La detección automática de nombres propios es heurística. Para preservar un nombre concreto, inclúyelo en el glosario y actívale la marca de nombre propio.
+La canalización agrupa fragmentos contiguos de una oración y devuelve el texto a sus posiciones originales. Gemini recibe lotes de hasta 100 líneas de texto, con cinco líneas de contexto a cada lado y marcadores de posiciones protegidas. ML Kit tiene activada la opción **Usar subtítulos vecinos como contexto**. Intenta traducir el grupo central con un vecino de cada lado y conserva únicamente el texto central. Si los separadores cambian y la app no puede aislar el resultado, traduce el grupo central de forma independiente. Puedes desactivar la opción en **Preferencias de traducción** para comparar. Los motores locales usan una redistribución por palabras para conservar las divisiones. La detección automática de nombres propios es heurística. Para preservar un nombre concreto, inclúyelo en el glosario y actívale la marca de nombre propio.
+
+En **Gemini**, ajusta las solicitudes por minuto según la cuota del proyecto. El valor inicial es 8. Las solicitudes se ejecutan en serie. Si llega un 429, la app respeta el tiempo indicado por el servidor o aplica una espera creciente. Tras dos reintentos por 503, prueba el modelo alternativo configurado. Si persiste un fallo recuperable, el respaldo local configurado continúa desde el último lote guardado. Descarga antes el modelo local para que pueda funcionar sin red. La cola muestra el motivo del cambio y las métricas por archivo. [Límites de la API de Gemini](https://ai.google.dev/gemini-api/docs/rate-limits)
+
+Para verificar esta fase en PowerShell con el SDK y Java configurados, ejecuta `.\gradlew.bat :subtitle:test :translation:test :app:compileReleaseKotlin`. Las pruebas de Gemini simulan las respuestas HTTP y funcionan sin clave.
 
 En Android, crea un motor con `AndroidEngines.create` y llama a `prepare` para notificar el progreso de descarga cuando corresponda. Pasa el documento y el motor a `SubtitleTranslator.translate`. El callback `onCheckpoint` entrega las traducciones nuevas y el progreso de cada lote. Acumula los cambios y pásalos como `completed` al reanudar el mismo archivo con la misma configuración. Para exportar, llama a `document.write(replacements)` y usa `document.outputName(inputName)`.
 
 ### Prueba con el modelo Opus-MT real
+
+**Modo local para archivos.** Opus-MT CPU usa búsqueda de tres candidatos. Opus-MT rápido usa el mismo modelo int8, con selección de un solo candidato, caché KV, hasta cuatro hilos y lotes de 12 oraciones ordenadas por longitud. Los lotes agrupan checkpoints y la inferencia ONNX se ejecuta por oración. Ambas opciones comparten los ~119 MB descargados.
+
+TranslateGemma 4B para archivos usa LiteRT-LM con CPU ARM64 en Android 10 o posterior. El catálogo muestra el tamaño y los requisitos. La variante INT4 pesa 2,01 GB y requiere un dispositivo de 8 GB de RAM con 6 GiB libres al cargar. La variante INT8 pesa 3,92 GB y requiere un dispositivo de 12 GB con 8 GiB libres. La descarga comienza al traducir con ese motor, conserva los bytes parciales al pausar y verifica SHA-256 antes de cargar. Puedes borrar ambas variantes desde **Modelos**. Los pesos van fuera de la APK. El binario nativo de LiteRT-LM aporta unos 9,4 MB comprimidos al split ARM64. [Conversión y pesos Android](https://huggingface.co/barakplasma/translategemma-4b-it-android-task-quantized/tree/a45b06a66177e5cbc6d95babe2f89c1df75c0219) · [LiteRT-LM para Kotlin](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.16.1/docs/api/kotlin/getting_started.md)
+
+TranslateGemma envía hasta dos líneas vecinas por lado en una sola ventana. Si los delimitadores se conservan en el orden esperado, guarda solo la parte central. Si se pierden, vuelve a traducir el texto central por separado.
+
+Para medir ambos motores en Android, prepara el mismo SRT de 600 líneas y descarga antes los modelos. Después de terminar cada prueba, usa **Forzar detención** en Ajustes de Android antes de volver a abrir la app. Así el pico de memoria corresponde a un proceso recién iniciado. Importa el archivo, selecciona el motor, desactiva el respaldo y traduce. El trabajo individual muestra el tiempo acumulado, los tokens generados por segundo y el pico RSS del proceso cuando Android permite leerlo. El tiempo incluye la carga del modelo y el procesamiento de subtítulos.
+
+Para repetir el benchmark sintético de Opus-MT en el equipo de desarrollo después de descargar el modelo con los comandos de abajo, ejecuta una vez por modo para tener un proceso de prueba separado.
+
+```powershell
+.\gradlew.bat :translation:test --tests '*OpusBenchmarkTest' "-PopusSmokeDirectory=$($modelDirectory.FullName)" -PopusBenchmark=true -PopusBenchmarkMode=greedy
+.\gradlew.bat :translation:test --tests '*OpusBenchmarkTest' "-PopusSmokeDirectory=$($modelDirectory.FullName)" -PopusBenchmark=true -PopusBenchmarkMode=beam
+```
+
+Los resultados se escriben en `translation/build/test-results/test/TEST-subflow.translation.OpusBenchmarkTest.xml`. Guarda el informe de cada ejecución antes de iniciar la siguiente.
+
+### Resultados medidos en Windows
+
+| Motor | Líneas | Carga | Traducción | Tokens de salida/s | Pico de memoria |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Opus-MT rápido | 600 | 1,4 s | 76,6 s | 48,3 | ~1,0 GiB en el proceso compartido |
+| Opus-MT tres candidatos | 600 | 0,8 s | 233,1 s | 15,9 | ~1,0 GiB en el proceso compartido |
+| TranslateGemma INT4, LiteRT-LM JVM | 3 | 8,2 s | 117,5 s | 1,1 | 5,9 GiB |
+
+Opus-MT ejecutó los dos modos en el mismo proceso con un SRT sintético de 600 líneas. TranslateGemma se probó directamente en el runtime de escritorio con tres fragmentos y extracción del contexto central. Sus tokens incluyen el texto vecino generado que se descarta. Falta medir el archivo completo con TranslateGemma y repetir la comparación en Android. Estas pruebas orientan sobre tiempo y recursos. La calidad en diálogos reales depende del archivo.
 
 En PowerShell, desde la raíz del proyecto, descarga las tres piezas de la revisión fijada y ejecuta la prueba de inferencia en JVM.
 

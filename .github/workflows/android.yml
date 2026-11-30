@@ -3,7 +3,7 @@ name: Android APK
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: ['**']
     tags: ['v*']
   workflow_dispatch:
 
@@ -24,13 +24,16 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
-      - name: Install Android SDK packages
-        run: |
-          if [[ ! -f "$ANDROID_HOME/platforms/android-36/android.jar" || ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'platforms;android-36' 'build-tools;35.0.0'
-          fi
+      - uses: android-actions/setup-android@651bceb6f9ca583f16b8d75b62c36ded2ae6fc9c # v4.0.0
+        with:
+          packages: platform-tools platforms;android-36 build-tools;35.0.0
       - name: Run tests and package debug APKs
-        run: bash ./gradlew --no-daemon --max-workers=2 :subtitle:test :translation:test :app:assembleDebug
+        run: bash ./gradlew --no-daemon --max-workers=2 :subtitle:test :translation:test :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify debug APK signatures
+        run: |
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            java -jar "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" verify +              --min-sdk-version 26 "app/build/outputs/apk/debug/app-$abi-debug.apk"
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
@@ -38,6 +41,7 @@ jobs:
           path: |
             subtitle/build/reports/tests/test/
             translation/build/reports/tests/test/
+            app/build/reports/tests/testDebugUnitTest/
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: subflow-debug-apks
@@ -72,6 +76,9 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,11 +87,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install Android Build Tools
-        run: |
-          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
-          fi
+      - uses: android-actions/setup-android@651bceb6f9ca583f16b8d75b62c36ded2ae6fc9c # v4.0.0
+        with:
+          packages: build-tools;35.0.0
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: subflow-unsigned-release
@@ -92,10 +97,10 @@ jobs:
       - name: Sign and verify APKs
         env:
           TAG: ${{ github.ref_name }}
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD }}
         run: bash scripts/sign-release.sh "$TAG" unsigned signed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

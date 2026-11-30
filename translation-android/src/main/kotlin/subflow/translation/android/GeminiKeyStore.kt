@@ -6,7 +6,7 @@ import android.content.Context
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-class GeminiKeyStore(context: Context) {
+class GeminiKeyStore(context: Context, private val fileName: String = "subflow_gemini_secrets") {
     private val appContext = context.applicationContext
     private val preferences by lazy {
         val master = MasterKey.Builder(appContext)
@@ -14,7 +14,7 @@ class GeminiKeyStore(context: Context) {
             .build()
         EncryptedSharedPreferences.create(
             appContext,
-            "subflow_gemini_secrets",
+            fileName,
             master,
             EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
             EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
@@ -26,9 +26,9 @@ class GeminiKeyStore(context: Context) {
     /** Run on a worker dispatcher. Returns after the change reaches disk. */
     fun store(value: String?) {
         val key = value?.trim()?.takeIf(String::isNotEmpty)
-        require(key == null || key.none { it.isWhitespace() || it.isISOControl() }) { "Invalid Gemini API key" }
+        require(key == null || key.none { it.isWhitespace() || it.isISOControl() }) { "Clave de API inválida" }
         val editor = preferences.edit()
         if (key == null) editor.remove("api_key") else editor.putString("api_key", key)
-        check(editor.commit()) { "Could not save the Gemini API key" }
+        check(editor.commit()) { "No se pudo guardar la clave de API" }
     }
 }

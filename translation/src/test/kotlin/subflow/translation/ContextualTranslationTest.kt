@@ -68,4 +68,14 @@ class ContextualTranslationTest {
             assertEquals(listOf(unit.text), inputs)
         }
     }
+
+    @Test fun extractsOnlyTheCenterWithTwoNeighborsOnEachSide() = runBlocking {
+        val unit = TranslationUnit(0, "Stop!", previous = listOf("Too far.", "Careful."),
+            next = listOf("Thanks.", "Go back."))
+        val reply = translateWithNeighborContext(unit, neighbors = 2) { input ->
+            assertEquals("Too far. Careful. [[18370429]] Stop! [[29461853]] Thanks. Go back.", input)
+            "Demasiado lejos. Cuidado. [[18370429]] ¡Alto! [[29461853]] Gracias. Regresa."
+        }
+        assertEquals("¡Alto!", reply)
+    }
 }

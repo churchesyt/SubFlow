@@ -5,6 +5,7 @@ import ai.onnxruntime.OnnxValue
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import java.io.File
+import java.io.IOException
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import kotlinx.coroutines.Dispatchers
@@ -17,11 +18,20 @@ import subflow.translation.MarianTokenizer.Companion.UNK
 import kotlin.math.exp
 import kotlin.math.ln
 
-class OpusMtEngine(private val directory: File) : TranslationEngine {
-    override val batchSize = 4
+class OpusMtEngine(
+    private val directory: File,
+    private val greedy: Boolean = false
+) : TranslationEngine {
+    override val batchSize = if (greedy) 12 else 4
     private val lock = Any()
     private var model: MarianModel? = null
     private var closed = false
+    private var observer: (EngineEvent) -> Unit = {}
+    private var batchTokens = 0
+
+    override fun observe(observer: (EngineEvent) -> Unit) {
+        this.observer = observer
+    }
 
     override fun supportsSource(language: String): Boolean =
         language.substringBefore('-').equals("en", ignoreCase = true)
@@ -32,11 +42,15 @@ class OpusMtEngine(private val directory: File) : TranslationEngine {
             check(!closed)
             if (model != null) return
         }
-        OpusModelStore(directory).prepare(onProgress)
+        try {
+            OpusModelStore(directory).prepare(onProgress)
+        } catch (failure: IOException) {
+            throw TranslationUnavailable("No se pudo preparar el modelo Opus-MT", cause = failure)
+        }
         withContext(Dispatchers.IO) {
             synchronized(lock) {
                 check(!closed)
-                if (model == null) model = MarianModel(directory)
+                if (model == null) model = MarianModel(directory, greedy) { batchTokens += it }
             }
         }
     }
@@ -48,8 +62,14 @@ class OpusMtEngine(private val directory: File) : TranslationEngine {
             synchronized(lock) {
                 check(!closed)
                 val loaded = model ?: throw TranslationException("Download and prepare Opus-MT first")
-                units.associate { unit -> unit.id to loaded.translate(unit.text, coroutine::ensureActive) }
+                val ordered = if (greedy) units.sortedBy { it.text.length } else units
+                batchTokens = 0
+                ordered.associate { unit -> unit.id to loaded.translate(unit.text, coroutine::ensureActive) } to batchTokens
             }
+        }
+        .let { (translations, generatedTokens) ->
+            observer(EngineEvent.LocalTokens(generatedTokens))
+            translations
         }
 
     override fun close() {
@@ -61,7 +81,11 @@ class OpusMtEngine(private val directory: File) : TranslationEngine {
     }
 }
 
-private class MarianModel(directory: File) : AutoCloseable {
+private class MarianModel(
+    directory: File,
+    private val greedy: Boolean,
+    private val onOutputTokens: (Int) -> Unit
+) : AutoCloseable {
     private val tokenizer = MarianTokenizer(File(directory, OpusModelStore.TOKENIZER))
     private val env = OrtEnvironment.getEnvironment()
     private val encoder: OrtSession
@@ -109,6 +133,7 @@ private class MarianModel(directory: File) : AutoCloseable {
     }
 
     private fun generate(state: OnnxValue, mask: OnnxTensor, sourceLength: Int, checkActive: () -> Unit): String {
+        if (greedy) return generateGreedy(state, mask, sourceLength, checkActive)
         var active = listOf(Beam(emptyList(), 0.0, null))
         val completed = mutableListOf<Beam>()
         val liveResults = mutableSetOf<OrtSession.Result>()
@@ -144,14 +169,42 @@ private class MarianModel(directory: File) : AutoCloseable {
                 val bestActive = active.maxOfOrNull { it.normalizedScore }
                 if (best != null && (bestActive == null ||
                     (completed.size >= BEAM_WIDTH && best.normalizedScore >= bestActive))) {
-                    return tokenizer.decode(best.tokens)
+                    return decodeGenerated(best.tokens)
                 }
             }
         } finally {
             liveResults.forEach { it.close() }
         }
         val best = (completed + active).maxByOrNull { it.normalizedScore }
-        return best?.let { tokenizer.decode(it.tokens) }.orEmpty()
+        return best?.let { decodeGenerated(it.tokens) }.orEmpty()
+    }
+
+    private fun generateGreedy(state: OnnxValue, mask: OnnxTensor, sourceLength: Int, checkActive: () -> Unit): String {
+        val tokens = mutableListOf<Long>()
+        var first: OrtSession.Result? = null
+        var previous: OrtSession.Result? = null
+        try {
+            repeat((sourceLength * 3 + 12).coerceIn(16, 230)) {
+                checkActive()
+                val next = decode(tokens.lastOrNull() ?: PAD.toLong(), state, mask, first, previous)
+                if (previous !== first) previous?.close()
+                previous = next
+                if (first == null) first = next
+                val logits = (next.requireValue("logits") as OnnxTensor).floatBuffer
+                val token = topTokens(logits, tokens, 1).firstOrNull()?.id ?: EOS.toLong()
+                if (token == EOS.toLong()) return decodeGenerated(tokens)
+                tokens += token
+            }
+            return decodeGenerated(tokens)
+        } finally {
+            if (previous !== first) previous?.close()
+            first?.close()
+        }
+    }
+
+    private fun decodeGenerated(tokens: List<Long>): String {
+        onOutputTokens(tokens.size)
+        return tokenizer.decode(tokens)
     }
 
     private data class Beam(val tokens: List<Long>, val score: Double, val result: OrtSession.Result?) {
@@ -217,7 +270,7 @@ internal fun topTokens(logits: FloatBuffer, history: List<Long>, count: Int): Li
     val recent = history.takeLast(12).map(Long::toInt).toSet()
     val values = FloatArray(logits.remaining()).also { logits.duplicate().get(it) }
     val max = values.maxOrNull() ?: return emptyList()
-    val normalizer = max + ln(values.sumOf { exp((it - max).toDouble()) })
+    val normalizer = if (count == 1) 0.0 else max + ln(values.sumOf { exp((it - max).toDouble()) })
     val best = mutableListOf<TokenChoice>()
     for ((id, value) in values.withIndex()) {
         if (id in forbidden || !value.isFinite()) continue

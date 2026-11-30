@@ -27,5 +27,6 @@ dependencies {
     implementation("com.google.mlkit:translate:17.0.3")
     implementation("androidx.security:security-crypto:1.1.0")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.16.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
 }

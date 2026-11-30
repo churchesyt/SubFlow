@@ -2,9 +2,11 @@ package subflow.app
 
 import kotlinx.serialization.Serializable
 import subflow.translation.GlossaryEntry
+import subflow.translation.EngineEvent
 import subflow.translation.TranslationOptions
 import subflow.translation.TranslationTone
 import subflow.translation.android.EngineKind
+import subflow.translation.android.AndroidEngines
 
 @Serializable
 internal enum class JobStatus { PENDING, TRANSLATING, PAUSED, DONE, FAILED }
@@ -20,9 +22,22 @@ internal data class JobConfig(
     val keepNames: Boolean = false,
     val model: String = "gemini-3.1-flash-lite",
     val wifiOnly: Boolean = false,
-    val mlKitContext: Boolean = true
+    val mlKitContext: Boolean = true,
+    val geminiRpm: String = "8",
+    val geminiAlternate: String = "gemini-3.5-flash-lite",
+    val fallbackEngine: String? = null
 ) {
     val kind: EngineKind get() = EngineKind.valueOf(engine)
+
+    val localFallback: EngineKind?
+        get() = fallbackEngine?.takeIf(String::isNotEmpty)?.let(EngineKind::valueOf)
+            ?: EngineKind.ML_KIT.takeIf { fallbackEngine == null && (kind == EngineKind.GEMINI || kind.gemma != null) }
+
+    fun createEngine(engines: AndroidEngines) = engines.create(kind, model.trim(), wifiOnly, mlKitContext,
+        if (kind == EngineKind.GEMINI) {
+            geminiRpm.trim().toIntOrNull() ?: throw IllegalArgumentException("Introduce un límite válido de solicitudes por minuto")
+        } else 8,
+        geminiAlternate.trim().takeIf { kind == EngineKind.GEMINI && it.isNotEmpty() }, localFallback)
 
     fun options(): TranslationOptions {
         val entries = glossary.lineSequence().filter(String::isNotBlank).mapIndexed { index, line ->
@@ -50,8 +65,33 @@ internal data class SubtitleJob(
     val status: JobStatus = JobStatus.PENDING,
     val config: JobConfig? = null,
     val replacements: Map<Int, String> = emptyMap(),
-    val error: String? = null
+    val error: String? = null,
+    val stats: TranslationStats = TranslationStats()
 )
+
+@Serializable
+internal data class TranslationStats(
+    val requests: Int = 0,
+    val retries: Int = 0,
+    val errors: Map<String, Int> = emptyMap(),
+    val inputTokens: Long = 0L,
+    val outputTokens: Long = 0L,
+    val thinkingTokens: Long = 0L,
+    val localTokens: Long = 0L,
+    val elapsedMs: Long = 0L,
+    val peakRssKiB: Long? = null,
+    val lastSwitch: String? = null
+) {
+    fun record(event: EngineEvent): TranslationStats = when (event) {
+        EngineEvent.Request -> copy(requests = requests + 1)
+        EngineEvent.Retry -> copy(retries = retries + 1)
+        is EngineEvent.Failure -> copy(errors = errors + (event.reason to (errors.getOrDefault(event.reason, 0) + 1)))
+        is EngineEvent.Usage -> copy(inputTokens = inputTokens + event.input,
+            outputTokens = outputTokens + event.output, thinkingTokens = thinkingTokens + event.thinking)
+        is EngineEvent.LocalTokens -> copy(localTokens = localTokens + event.output)
+        is EngineEvent.Switched -> copy(lastSwitch = "${event.engine}: ${event.reason}")
+    }
+}
 
 internal data class ActiveJob(
     val id: String,
@@ -59,7 +99,8 @@ internal data class ActiveJob(
     val index: Int,
     val totalFiles: Int,
     val preparingModel: Boolean = false,
-    val modelProgress: Float? = null
+    val modelProgress: Float? = null,
+    val engineSwitch: String? = null
 )
 
 internal enum class ThemeMode(val title: String) {

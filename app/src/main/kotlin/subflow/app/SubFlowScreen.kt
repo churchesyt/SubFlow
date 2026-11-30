@@ -108,8 +108,17 @@ internal fun SubFlowScreen(model: MainViewModel) {
     }
     val currentPreview = preview
     val previewJob = jobs.find { it.id == currentPreview?.id }
-    BackHandler(currentPreview != null || modelsOpen) {
-        if (modelsOpen) modelsOpen = false else model.closePreview()
+    val finder by model.finder.state.collectAsStateWithLifecycle()
+    LaunchedEffect(finder.open) {
+        if (finder.open) history = false
+    }
+    BackHandler(currentPreview != null || modelsOpen || finder.open) {
+        when {
+            finder.settings -> model.finder.edit { it.copy(settings = false) }
+            finder.open -> model.finder.close()
+            modelsOpen -> modelsOpen = false
+            else -> model.closePreview()
+        }
     }
     MaterialTheme(colorScheme = colors) {
         jobs.firstOrNull { it.id == removing && it.status != JobStatus.DONE && it.status != JobStatus.TRANSLATING }
@@ -148,7 +157,9 @@ internal fun SubFlowScreen(model: MainViewModel) {
                 TopAppBar(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background),
                     title = {
-                        if (modelsOpen) {
+                        if (finder.open) {
+                            Text(if (finder.settings) "Proveedores" else "Buscar subtítulos")
+                        } else if (modelsOpen) {
                             Text("Modelos locales", style = MaterialTheme.typography.titleLarge)
                         } else if (previewJob == null) {
                             Row(verticalAlignment = Alignment.CenterVertically,
@@ -166,11 +177,17 @@ internal fun SubFlowScreen(model: MainViewModel) {
                         }
                     },
                     navigationIcon = {
-                        if (modelsOpen) TextButton(onClick = { modelsOpen = false }) { Text("Volver") }
+                        if (finder.open) TextButton(onClick = {
+                            if (finder.settings) model.finder.edit { it.copy(settings = false) } else model.finder.close()
+                        }) { Text("Volver") }
+                        else if (modelsOpen) TextButton(onClick = { modelsOpen = false }) { Text("Volver") }
                         else if (previewJob != null) TextButton(onClick = model::closePreview) { Text("Volver") }
                     },
                     actions = {
-                        if (!modelsOpen && previewJob == null) {
+                        if (finder.open) {
+                            if (!finder.settings) TextButton(onClick = { model.finder.edit { it.copy(settings = true) } },
+                                enabled = !finder.busy) { Text("Proveedores") }
+                        } else if (!modelsOpen && previewJob == null) {
                             TextButton(onClick = { modelsOpen = true }) { Text("Modelos") }
                             Choose(theme.title, ThemeMode.entries.map { it to it.title }, model::setTheme)
                         } else if (!modelsOpen && previewJob != null) {
@@ -182,7 +199,9 @@ internal fun SubFlowScreen(model: MainViewModel) {
             }
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
-                if (modelsOpen) {
+                if (finder.open) {
+                    SubtitleFinderScreen(model.finder, finder)
+                } else if (modelsOpen) {
                     LocalModelsScreen(model)
                 } else if (currentPreview != null && previewJob != null) {
                     PreviewScreen(currentPreview, previewJob, model) { modelsOpen = true }
@@ -190,9 +209,11 @@ internal fun SubFlowScreen(model: MainViewModel) {
                     Column(Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                             SegmentedButton(selected = !history, onClick = { history = false },
-                                shape = SegmentedButtonDefaults.itemShape(0, 2)) { Text("Traducir") }
+                                shape = SegmentedButtonDefaults.itemShape(0, 3)) { Text("Traducir") }
+                            SegmentedButton(selected = false, onClick = model.finder::open,
+                                shape = SegmentedButtonDefaults.itemShape(1, 3)) { Text("Buscar") }
                             SegmentedButton(selected = history, onClick = { history = true },
-                                shape = SegmentedButtonDefaults.itemShape(1, 2)) { Text("Historial") }
+                                shape = SegmentedButtonDefaults.itemShape(2, 3)) { Text("Historial") }
                         }
                         val unfinished = jobs.filter { it.status != JobStatus.DONE }
                         val configured = unfinished.filter { it.config != null && it.id != active?.id }
@@ -320,7 +341,7 @@ private fun TranslationSettings(config: JobConfig, model: MainViewModel, keyStor
             Text("Motor e idioma de origen", style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Choose(kind.title, EngineKind.entries.map { it to it.title }) { selected ->
+                Choose(kind.title, model.availableEngines().map { it to it.title }) { selected ->
                     password = ""
                     customLanguage = false
                     model.configure {
@@ -328,7 +349,7 @@ private fun TranslationSettings(config: JobConfig, model: MainViewModel, keyStor
                         it.copy(engine = selected.name, language = code)
                     }
                 }
-                if (kind != EngineKind.OPUS_CPU) {
+                if (!kind.englishOnly) {
                     val choices = if (kind == EngineKind.GEMINI) languages + ("" to "Otro idioma") else languages
                     Choose(selectedLanguage, choices) { code ->
                         customLanguage = code.isEmpty()
@@ -337,6 +358,12 @@ private fun TranslationSettings(config: JobConfig, model: MainViewModel, keyStor
                 } else {
                     Text("Inglés", Modifier.align(Alignment.CenterVertically))
                 }
+            }
+            kind.gemma?.let {
+                val status = model.gemmaLimitation(it) ?: if (model.gemmaInstalled(it)) "Disponible sin conexión."
+                else "Descarga de ${it.bytes / 1_000_000} MB al iniciar la traducción."
+                Text(status,
+                    style = MaterialTheme.typography.bodySmall)
             }
             if (kind == EngineKind.GEMINI) {
                 Text("Gemini envía a Google el texto y el contexto de los subtítulos.",
@@ -366,15 +393,30 @@ private fun TranslationSettings(config: JobConfig, model: MainViewModel, keyStor
                 Text(if (expanded) "Ocultar preferencias" else "Preferencias de traducción")
             }
             if (expanded) {
+                val tone = TranslationTone.valueOf(config.tone)
+                Choose(tone.title, TranslationTone.entries.map { it to it.title }) { selection ->
+                    model.configure { it.copy(tone = selection.name) }
+                }
                 if (kind == EngineKind.GEMINI) {
-                    val tone = TranslationTone.valueOf(config.tone)
-                    Choose(tone.title, TranslationTone.entries.map { it to it.title }) { selection ->
-                        model.configure { it.copy(tone = selection.name) }
-                    }
                     OutlinedTextField(config.genre, { value -> model.configure { it.copy(genre = value) } },
                         modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Género") })
                     OutlinedTextField(config.summary, { value -> model.configure { it.copy(summary = value) } },
                         modifier = Modifier.fillMaxWidth(), minLines = 2, label = { Text("Resumen") })
+                    OutlinedTextField(config.geminiRpm, { value -> model.configure { it.copy(geminiRpm = value) } },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Solicitudes por minuto") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+                    OutlinedTextField(config.geminiAlternate, { value -> model.configure { it.copy(geminiAlternate = value) } },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Modelo alterno para HTTP 503") })
+                }
+                val backups = listOf(EngineKind.ML_KIT, EngineKind.OPUS_CPU, EngineKind.OPUS_FAST).filter {
+                    it != kind && model.languageSupported(config.language, it)
+                }
+                if (backups.isNotEmpty()) {
+                    Text("Respaldo local", style = MaterialTheme.typography.labelLarge)
+                    Choose(config.localFallback?.title ?: "Sin respaldo",
+                        listOf("" to "Sin respaldo") + backups.map { it.name to it.title }) { choice ->
+                        model.configure { it.copy(fallbackEngine = choice) }
+                    }
                 }
                 OutlinedTextField(config.glossary, { value -> model.configure { it.copy(glossary = value) } },
                     modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6, label = { Text("Glosario") },
@@ -437,6 +479,22 @@ private fun JobCard(
                         overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     job.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }
+                    val stats = job.stats
+                    if (stats.requests > 0) {
+                        Text("Gemini: ${stats.requests} solicitudes · ${stats.retries} reintentos · " +
+                            "${stats.inputTokens} entrada / ${stats.outputTokens} salida / ${stats.thinkingTokens} razonamiento",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (stats.localTokens > 0L && stats.elapsedMs > 0L) {
+                        val seconds = stats.elapsedMs / 1000.0
+                        val duration = String.format(Locale.getDefault(), "%.1f s", seconds)
+                        val throughput = String.format(Locale.getDefault(), "%.1f tokens/s", stats.localTokens / seconds)
+                        val peak = stats.peakRssKiB?.let { " · Pico del proceso ${it / 1024} MiB" }.orEmpty()
+                        Text("Local · $duration · $throughput$peak", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (stats.errors.isNotEmpty()) Text(stats.errors.entries.joinToString(" · ") { "${it.key} ×${it.value}" },
+                        style = MaterialTheme.typography.bodySmall)
+                    stats.lastSwitch?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             }
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -493,6 +551,7 @@ private fun ProgressCard(active: ActiveJob, job: SubtitleJob?, pause: () -> Unit
             val label = if (active.preparingModel) "Preparando el motor"
                 else "${job?.replacements?.size ?: 0} de ${job?.total ?: 0} fragmentos"
             Text(label, style = MaterialTheme.typography.bodySmall)
+            active.engineSwitch?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 TextButton(onClick = pause) { Text("Pausar") }
                 TextButton(onClick = cancel) {
@@ -645,14 +704,17 @@ private fun PreviewScreen(preview: Preview, job: SubtitleJob, model: MainViewMod
 
 private val EngineKind.title get() = when (this) {
     EngineKind.OPUS_CPU -> "Opus-MT CPU"
+    EngineKind.OPUS_FAST -> "Opus-MT rápido"
     EngineKind.ML_KIT -> "ML Kit"
     EngineKind.GEMINI -> "Gemini"
+    else -> checkNotNull(gemma).label
 }
 
 private val TranslationTone.title get() = when (this) {
     TranslationTone.NEUTRAL -> "Tono neutro"
     TranslationTone.LATIN_AMERICAN -> "Tono latino"
     TranslationTone.INFORMAL -> "Tono informal"
+    TranslationTone.FORMAL -> "Tono formal"
 }
 
 private val JobStatus.title get() = when (this) {

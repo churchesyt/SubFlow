@@ -107,11 +107,18 @@ internal class JobRepository(context: Context) {
                 ensureActive()
                 val count = it.read(buffer)
                 if (count < 0) break
-                require(output.size() + count <= MAX_BYTES) { "$safeName supera el límite de 12 MB" }
+                require(output.size() + count <= MAX_SUBTITLE_BYTES) { "$safeName supera el límite de 32 MiB" }
                 output.write(buffer, 0, count)
             }
             output.toByteArray()
         }
+        importBytes(safeName, bytes)
+    }
+
+    suspend fun importBytes(safeName: String, bytes: ByteArray): SubtitleJob = withContext(Dispatchers.IO) {
+        load()
+        require(bytes.size <= MAX_SUBTITLE_BYTES) { "$safeName supera el límite de 32 MiB" }
+        require(safeName.isNotBlank() && safeName.none { it == '/' || it == '\\' || it.isISOControl() })
         val document = try {
             SubtitleParser.parse(bytes, safeName)
         } catch (failure: Exception) {
@@ -184,7 +191,6 @@ internal class JobRepository(context: Context) {
 
     private companion object {
         const val DELETED_PREFIX = ".deleted-"
-        const val MAX_BYTES = 12 * 1024 * 1024
     }
 }
 

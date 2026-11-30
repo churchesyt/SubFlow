@@ -26,6 +26,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/*" />
                 <data android:mimeType="application/*" />
+                <data android:mimeType="video/*" />
             </intent-filter>
         </activity>
         <service

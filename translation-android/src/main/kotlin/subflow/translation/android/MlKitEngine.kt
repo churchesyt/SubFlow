@@ -1,5 +1,6 @@
 package subflow.translation.android
 
+import com.google.mlkit.common.MlKitException
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -7,9 +8,11 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import subflow.translation.TranslationEngine
 import subflow.translation.TranslationOptions
 import subflow.translation.TranslationUnit
+import subflow.translation.TranslationUnavailable
 import subflow.translation.translateWithNeighborContext
 import java.util.Locale
 
@@ -27,7 +30,12 @@ class MlKitEngine(
         val conditions = DownloadConditions.Builder().apply { if (wifiOnly) requireWifi() }.build()
         val translator = Translation.getClient(clientOptions(options.sourceLanguage))
         try {
-            translator.downloadModelIfNeeded(conditions).await()
+            withTimeoutOrNull(120_000) {
+                translator.downloadModelIfNeeded(conditions).await()
+                true
+            } ?: throw TranslationUnavailable("ML Kit no pudo preparar su modelo a tiempo")
+        } catch (failure: MlKitException) {
+            throw modelFailure(failure)
         } finally {
             translator.close()
         }
@@ -48,9 +56,18 @@ class MlKitEngine(
                 }
             }
             return result
+        } catch (failure: MlKitException) {
+            throw modelFailure(failure)
         } finally {
             translator.close()
         }
+    }
+
+    private fun modelFailure(failure: MlKitException): Exception = when (failure.errorCode) {
+        MlKitException.NETWORK_ISSUE, MlKitException.DEADLINE_EXCEEDED,
+        MlKitException.UNAVAILABLE, MlKitException.NOT_FOUND ->
+            TranslationUnavailable("Modelo de ML Kit no disponible (${failure.errorCode})", cause = failure)
+        else -> failure
     }
 
     private fun clientOptions(language: String): TranslatorOptions {

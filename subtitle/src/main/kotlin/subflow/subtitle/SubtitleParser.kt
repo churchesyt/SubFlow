@@ -28,18 +28,22 @@ object SubtitleParser {
         require('\u0000' !in source) { "Unexpected null character in subtitle" }
         val lines = linePattern.findAll(source).filter { it.value.isNotEmpty() }.map {
             Line(it.range.first, it.value.trimEnd('\r', '\n'), it.value)
-        }.toList()
+        }
+        val indexedLines by lazy { lines.toList() }
         val hint = SubtitleFormat.entries.firstOrNull {
             it.extension.equals(fileName.substringAfterLast('.', ""), ignoreCase = true)
         }
-        val format = detect(source, lines, hint)
+        val first = lines.firstOrNull { it.text.isNotBlank() }?.text.orEmpty()
+        val format = if (assHeader.containsMatchIn(first) || first.trim().equals("[Events]", true)) {
+            detectAss(source, hint)
+        } else detect(source, indexedLines, hint)
         val cues = CueCollector()
         when (format) {
-            SubtitleFormat.SRT -> parseBlocks(lines, srtTiming, format, cues)
-            SubtitleFormat.VTT -> parseBlocks(lines, vttTiming, format, cues)
-            SubtitleFormat.SBV -> parseBlocks(lines, sbvTiming, format, cues)
+            SubtitleFormat.SRT -> parseBlocks(indexedLines, srtTiming, format, cues)
+            SubtitleFormat.VTT -> parseBlocks(indexedLines, vttTiming, format, cues)
+            SubtitleFormat.SBV -> parseBlocks(indexedLines, sbvTiming, format, cues)
             SubtitleFormat.ASS, SubtitleFormat.SSA -> parseAss(lines, cues)
-            SubtitleFormat.MICRODVD, SubtitleFormat.LRC -> parseTimedLines(lines, format, cues)
+            SubtitleFormat.MICRODVD, SubtitleFormat.LRC -> parseTimedLines(indexedLines, format, cues)
             SubtitleFormat.TTML, SubtitleFormat.DFXP -> parseTtml(source, cues)
         }
         return SubtitleDocument(format, decoded.encoding, decoded.charset.name(), cues.result, source,
@@ -51,8 +55,6 @@ object SubtitleParser {
         return when {
             vttHeader.containsMatchIn(first) -> SubtitleFormat.VTT
             ttmlRoot.containsMatchIn(source) -> if (hint == SubtitleFormat.DFXP) hint else SubtitleFormat.TTML
-            assHeader.containsMatchIn(first) || first.trim().equals("[Events]", true) ->
-                detectAss(source, hint)
             hint == SubtitleFormat.VTT && lines.any { vttTiming.matches(it.text) } -> SubtitleFormat.VTT
             lines.any { srtTiming.matches(it.text) } -> SubtitleFormat.SRT
             lines.any { vttTiming.matches(it.text) } -> SubtitleFormat.VTT
@@ -102,7 +104,7 @@ object SubtitleParser {
         }
     }
 
-    private fun parseAss(lines: List<Line>, cues: CueCollector) {
+    private fun parseAss(lines: Sequence<Line>, cues: CueCollector) {
         var inEvents = false
         var columns = defaultAssColumns
         for (line in lines) {
@@ -131,7 +133,9 @@ object SubtitleParser {
             val start = fields.getOrNull(columns.indexOf("start"))?.trim().orEmpty()
             val end = fields.getOrNull(columns.indexOf("end"))?.trim().orEmpty()
             cues.add("$start --> $end", payload.value, line.start + colon + 1 + payload.offset,
-                SubtitleFormat.ASS)
+                SubtitleFormat.ASS, layoutKey = listOf("style", "name", "actor").joinToString("|") {
+                    fields.getOrNull(columns.indexOf(it))?.trim().orEmpty()
+                })
         }
     }
 
@@ -184,7 +188,8 @@ internal class CueCollector {
         offset: Int,
         format: SubtitleFormat,
         syntax: TextSyntax = TextSyntax.PLAIN,
-        protectedContent: List<IntRange> = emptyList()
+        protectedContent: List<IntRange> = emptyList(),
+        layoutKey: String? = null
     ) {
         val fragments = mutableListOf<SubtitleFragment>()
         var drawing = false
@@ -237,7 +242,7 @@ internal class CueCollector {
             cursor = token.range.last + 1
         }
         addText(cursor, payload.length)
-        if (fragments.isNotEmpty()) result += SubtitleCue(result.size, timing, fragments.toList())
+        if (fragments.isNotEmpty()) result += SubtitleCue(result.size, timing, fragments.toList(), layoutKey)
     }
 }
 

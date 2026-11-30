@@ -18,6 +18,12 @@ dependencies {
 }
 
 tasks.test {
+    providers.gradleProperty("opusBenchmark").orNull?.let {
+        systemProperty("subflow.opusBenchmark", it)
+    }
+    providers.gradleProperty("opusBenchmarkMode").orNull?.let {
+        systemProperty("subflow.opusBenchmarkMode", it)
+    }
     val modelDirectory = providers.gradleProperty("opusSmokeDirectory").orNull
     if (modelDirectory != null) {
         inputs.dir(modelDirectory)

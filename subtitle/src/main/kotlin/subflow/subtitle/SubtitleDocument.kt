@@ -26,7 +26,8 @@ data class SubtitleCue internal constructor(
     /** Timing as written in the source format, including multiple LRC timestamps. */
     val timing: String,
     /** Text and protected fragments in source order. */
-    val fragments: List<SubtitleFragment>
+    val fragments: List<SubtitleFragment>,
+    val layoutKey: String? = null
 ) {
     val text: List<SubtitleText> get() = fragments.mapNotNull { (it as? SubtitleFragment.Editable)?.value }
 }
@@ -72,6 +73,13 @@ class SubtitleDocument internal constructor(
             }
             append(source, cursor, source.length)
         }
+        return encodeUtf8(updated)
+    }
+
+    fun normalizedUtf8(): ByteArray = encodeUtf8(source)
+
+    private fun encodeUtf8(content: String): ByteArray {
+        var updated = content
         if (format == SubtitleFormat.TTML || format == SubtitleFormat.DFXP) {
             updated = XML_ENCODING.replace(updated) {
                 it.groupValues[1] + "UTF-8" + it.groupValues[2]

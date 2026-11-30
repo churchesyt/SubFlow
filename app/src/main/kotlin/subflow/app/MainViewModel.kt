@@ -18,6 +18,7 @@ import kotlinx.serialization.json.Json
 import subflow.subtitle.SubtitleDocument
 import subflow.translation.android.EngineKind
 import subflow.translation.android.MlKitEngine
+import subflow.translation.android.TranslateGemmaVariant
 
 internal data class Preview(val id: String, val document: SubtitleDocument)
 
@@ -29,6 +30,16 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     val jobs = repository.jobs
     val active = app.activeJob.asStateFlow()
     val localModelsSupported = app.localModels.supported
+    fun gemmaLimitation(variant: TranslateGemmaVariant) = app.engines.translateGemma.limitation(variant)
+    fun availableEngines() = EngineKind.entries.filter { it.gemma?.let(::gemmaLimitation) == null }
+    fun gemmaInstalled(variant: TranslateGemmaVariant) = app.engines.translateGemma.installed(variant)
+    fun gemmaDownloadedBytes(variant: TranslateGemmaVariant) = app.engines.translateGemma.downloadedBytes(variant)
+
+    fun deleteGemma(variant: TranslateGemmaVariant) = task {
+        check(active.value == null) { "Pausa la cola antes de eliminar el modelo" }
+        app.engines.translateGemma.delete(variant)
+        _message.value = "${variant.label} eliminado del dispositivo"
+    }
     private val _installedModels = MutableStateFlow<Set<LocalModel>>(emptySet())
     val installedModels = _installedModels.asStateFlow()
     private val _modelDownload = MutableStateFlow<ModelDownload?>(null)
@@ -52,6 +63,16 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     val preview = _preview.asStateFlow()
     private val _message = MutableStateFlow<String?>(null)
     val message = _message.asStateFlow()
+    val finder = SubtitleFinder(app, viewModelScope) { subtitle, language ->
+        val job = repository.importBytes(subtitle.name, subtitle.bytes)
+        _selected.value = _selected.value + job.id
+        if (language != "und" && languageSupported(language, config.value.kind)) {
+            configure { it.copy(language = language) }
+        } else if (language != "und" && languageSupported(language, EngineKind.ML_KIT)) {
+            configure { it.copy(engine = EngineKind.ML_KIT.name, language = language) }
+        }
+        _message.value = "Subtítulo añadido. Revisa el idioma antes de traducir."
+    }
 
     init {
         viewModelScope.launch {
@@ -117,9 +138,9 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         val ids = jobs.value.filter { it.id in _selected.value && it.config == null }.asReversed().map { it.id }
         if (ids.isEmpty()) return@task
         val draft = _config.value
-        val config = if (draft.kind == EngineKind.OPUS_CPU) draft.copy(language = "en") else draft
+        val config = if (draft.kind.englishOnly) draft.copy(language = "en") else draft
         config.options()
-        app.engines.create(config.kind, config.model.trim(), config.wifiOnly, config.mlKitContext).use { engine ->
+        config.createEngine(app.engines).use { engine ->
             require(engine.supportsSource(config.language)) { "El motor no admite este idioma" }
         }
         if (config.kind == EngineKind.GEMINI) {
@@ -296,8 +317,8 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
 
     fun languageSupported(language: String, kind: EngineKind): Boolean = when (kind) {
         EngineKind.ML_KIT -> MlKitEngine().supportsSource(language)
-        EngineKind.OPUS_CPU -> language == "en"
         EngineKind.GEMINI -> language != "es"
+        else -> language == "en"
     }
 
     private fun task(block: suspend () -> Unit) {

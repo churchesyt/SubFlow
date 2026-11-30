@@ -1,6 +1,8 @@
 .gradle/
 .kotlin/
 **/build/
+/subtitle/bin/
+/translation/bin/
 .idea/
 *.iml
 local.properties

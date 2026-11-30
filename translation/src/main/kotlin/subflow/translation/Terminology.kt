@@ -11,8 +11,11 @@ internal class Terminology(private val options: TranslationOptions, private val 
     internal data class Part(val source: String, val replacement: String? = null)
 
     private val configured = options.glossary.sortedByDescending { it.source.length }.map { entry ->
-        val escaped = Regex.escape(entry.source)
-        Regex("""(?<![\p{L}\p{N}_])$escaped(?![\p{L}\p{N}_])""", RegexOption.IGNORE_CASE) to entry
+        val variants = if (options.sourceLanguage.substringBefore('-').equals("en", ignoreCase = true)) {
+            listOf(entry.source, normalizeEnglish(entry.source)).distinct()
+        } else listOf(entry.source)
+        val escaped = variants.joinToString("|", transform = Regex::escape)
+        Regex("""(?<![\p{L}\p{N}_])(?:$escaped)(?![\p{L}\p{N}_])""", RegexOption.IGNORE_CASE) to entry
     }
 
     fun split(text: String): List<Part> {
@@ -20,7 +23,7 @@ internal class Terminology(private val options: TranslationOptions, private val 
         for ((pattern, entry) in configured) {
             for (match in pattern.findAll(text)) {
                 if (matches.any { overlaps(it.first, match.range) }) continue
-                val value = if (options.preserveProperNames && entry.properName) match.value else entry.spanish
+                val value = if (options.preserveProperNames && entry.properName) entry.source else entry.spanish
                 matches += match.range to Part(match.value, value)
             }
         }

@@ -12,11 +12,12 @@ private val marker = Regex("""\[\s*\[\s*($START_ID|$END_ID)\s*\]\s*\]""")
  */
 suspend fun translateWithNeighborContext(
     unit: TranslationUnit,
+    neighbors: Int = 1,
     translate: suspend (String) -> String
 ): String {
-    val previous = unit.previous.lastOrNull()?.trim().orEmpty()
+    val previous = unit.previous.takeLast(neighbors).joinToString(" ").trim()
         .takeLast(NEIGHBOR_LIMIT).trimStart()
-    val next = unit.next.firstOrNull()?.trim().orEmpty()
+    val next = unit.next.take(neighbors).joinToString(" ").trim()
         .take(NEIGHBOR_LIMIT).trimEnd()
     if (unit.text.length > CENTRAL_LIMIT || (previous.isBlank() && next.isBlank()) ||
         listOf(previous, unit.text, next).any { START_ID in it || END_ID in it }) {

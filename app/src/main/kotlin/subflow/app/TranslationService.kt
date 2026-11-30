@@ -8,7 +8,9 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -20,11 +22,14 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withContext
 import subflow.translation.SubtitleTranslator
+import subflow.translation.EngineEvent
 import subflow.translation.TranslationEngine
+import subflow.translation.android.EngineKind
 
 class TranslationService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -73,6 +78,10 @@ class TranslationService : Service() {
     private suspend fun process(ids: List<String>) {
         val repository = app.repository
         var activeId: String? = null
+        var activeStats = TranslationStats()
+        var startedAt = 0L
+        var previousElapsed = 0L
+        fun snapshot() = activeStats.copy(elapsedMs = previousElapsed + (SystemClock.elapsedRealtime() - startedAt))
         var currentConfig: JobConfig? = null
         var engine: TranslationEngine? = null
         try {
@@ -85,6 +94,9 @@ class TranslationService : Service() {
                     continue
                 }
                 val config = checkNotNull(stored.config)
+                activeStats = stored.stats
+                previousElapsed = stored.stats.elapsedMs
+                startedAt = SystemClock.elapsedRealtime()
                 val active = ActiveJob(id, stored.name, index + 1, ids.size)
                 app.activeJob.value = active
                 try {
@@ -92,16 +104,26 @@ class TranslationService : Service() {
                         val file = async(start = CoroutineStart.LAZY) {
                             val subtitle = repository.document(stored)
                             val options = config.options()
-                            if (engine == null || config != currentConfig) {
+                            val needsEngine = engine == null || config != currentConfig ||
+                                config.kind == EngineKind.GEMINI || config.localFallback != null
+                            if (needsEngine) {
                                 engine?.close()
-                                engine = null
-                                val next = app.engines.create(config.kind, config.model.trim(), config.wifiOnly, config.mlKitContext)
-                                engine = next
                                 currentConfig = null
-                                app.activeJob.value = active.copy(preparingModel = true)
+                                engine = null
+                                engine = config.createEngine(app.engines)
+                            }
+                            val currentEngine = checkNotNull(engine)
+                            currentEngine.observe { event ->
+                                activeStats = activeStats.record(event)
+                                if (event is EngineEvent.Switched) app.activeJob.update { job ->
+                                    job?.copy(engineSwitch = activeStats.lastSwitch)
+                                }
+                            }
+                            if (needsEngine) {
+                                app.activeJob.update { it?.copy(preparingModel = true) }
                                 notifications.notify(NOTIFICATION, notification("Preparando ${stored.name}", 0, 0))
-                                next.prepare(options) { fraction ->
-                                    app.activeJob.value = active.copy(preparingModel = true, modelProgress = fraction)
+                                currentEngine.prepare(options) { fraction ->
+                                    app.activeJob.update { it?.copy(preparingModel = true, modelProgress = fraction) }
                                     notifications.notify(NOTIFICATION, notification(
                                         "Preparando ${stored.name}", if (fraction == null) 0 else 100,
                                         ((fraction ?: 0f) * 100).toInt()
@@ -109,18 +131,22 @@ class TranslationService : Service() {
                                 }
                                 currentConfig = config
                             }
-                            app.activeJob.value = active
+                            app.activeJob.update { it?.copy(preparingModel = false) }
                             val title = "${active.index}/${active.totalFiles} · ${stored.name}"
                             notifications.notify(NOTIFICATION, notification(title, stored.total, stored.replacements.size))
                             val translations = SubtitleTranslator().translate(
-                                subtitle, checkNotNull(engine), options, stored.replacements
+                                subtitle, currentEngine, options, stored.replacements
                             ) { added, progress ->
                                 withContext(NonCancellable) {
-                                    repository.update(id) { it.copy(replacements = it.replacements + added) }
+                                    repository.update(id) { it.copy(replacements = it.replacements + added, stats = snapshot()) }
                                 }
+                                app.activeJob.update { it?.copy(preparingModel = false) }
                                 notifications.notify(NOTIFICATION, notification(title, progress.total, progress.completed))
                             }
-                            repository.update(id) { it.copy(replacements = translations, status = JobStatus.DONE) }
+                            val finalStats = snapshot().withPeakMemory()
+                            repository.update(id) {
+                                it.copy(replacements = translations, status = JobStatus.DONE, stats = finalStats)
+                            }
                         }
                         currentFile = file
                         try {
@@ -146,7 +172,8 @@ class TranslationService : Service() {
                     }
                     repository.update(id) { it.copy(
                         status = JobStatus.FAILED,
-                        error = failure.message ?: "No se pudo traducir el archivo"
+                        error = failure.message ?: "No se pudo traducir el archivo",
+                        stats = snapshot()
                     ) }
                     activeId = null
                 }
@@ -156,7 +183,7 @@ class TranslationService : Service() {
                 val pausedId = activeId
                 if (pausedId != null) withContext(NonCancellable) {
                     if (repository.get(pausedId)?.status == JobStatus.TRANSLATING) {
-                        repository.update(pausedId) { it.copy(status = JobStatus.PAUSED) }
+                        repository.update(pausedId) { it.copy(status = JobStatus.PAUSED, stats = snapshot()) }
                     }
                 }
             } finally {
@@ -169,6 +196,18 @@ class TranslationService : Service() {
                 }
             }
         }
+    }
+
+    private suspend fun TranslationStats.withPeakMemory(): TranslationStats {
+        if (localTokens == 0L) return this
+        val peak = withContext(Dispatchers.IO) {
+            runCatching {
+                File("/proc/self/status").useLines { lines ->
+                    lines.firstOrNull { it.startsWith("VmHWM:") }?.split(Regex("\\s+"))?.getOrNull(1)?.toLongOrNull()
+                }
+            }.getOrNull()
+        }
+        return copy(peakRssKiB = listOfNotNull(peakRssKiB, peak).maxOrNull())
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {

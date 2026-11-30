@@ -22,18 +22,44 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import subflow.translation.android.TranslateGemmaVariant
 
 @Composable
 internal fun LocalModelsScreen(model: MainViewModel) {
     val installed by model.installedModels.collectAsStateWithLifecycle()
     val download by model.modelDownload.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
+    val active by model.active.collectAsStateWithLifecycle()
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     LazyColumn(
         modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth(),
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Text("Modelos para traducir archivos", style = MaterialTheme.typography.titleMedium)
+        }
+        items(TranslateGemmaVariant.entries, key = { "translator-${it.name}" }) { variant ->
+            OutlinedCard {
+                Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${variant.label} · ${variant.bytes / 1_000_000} MB",
+                        style = MaterialTheme.typography.titleMedium)
+                    val installedModel = model.gemmaInstalled(variant)
+                    val partialBytes = model.gemmaDownloadedBytes(variant)
+                    Text(when {
+                        installedModel -> "Disponible sin conexión"
+                        partialBytes > 0 -> "${partialBytes / 1_000_000} MB guardados. Reanuda desde la cola."
+                        else -> model.gemmaLimitation(variant) ?: "Se descarga al traducir con este motor."
+                    }, style = MaterialTheme.typography.bodySmall)
+                    if (installedModel || partialBytes > 0) {
+                        TextButton(enabled = !busy && active == null,
+                            onClick = { deleting = "translator-${variant.name}" }) {
+                            Text("Eliminar modelo", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+        }
         item {
             Text("Modelos de revisión · Descarga opcional", style = MaterialTheme.typography.titleMedium)
             Text(
@@ -81,6 +107,20 @@ internal fun LocalModelsScreen(model: MainViewModel) {
                 TextButton(enabled = download == null && !busy, onClick = {
                     deleting = null
                     model.deleteModel(entry)
+                }) { Text("Eliminar", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancelar") } }
+        )
+    }
+    TranslateGemmaVariant.entries.firstOrNull { "translator-${it.name}" == deleting }?.let { variant ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("¿Eliminar ${variant.label}?") },
+            text = { Text("Puedes volver a descargarlo desde la cola de traducción.") },
+            confirmButton = {
+                TextButton(enabled = !busy && active == null, onClick = {
+                    deleting = null
+                    model.deleteGemma(variant)
                 }) { Text("Eliminar", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancelar") } }

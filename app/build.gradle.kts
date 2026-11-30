@@ -13,16 +13,16 @@ android {
         applicationId = "subflow.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     buildFeatures {
         compose = true
     }
-
     packaging {
         jniLibs.useLegacyPackaging = true
+        jniLibs.excludes += "lib/x86_64/liblitertlm_jni.so"
     }
 
     compileOptions {
@@ -50,7 +50,16 @@ android {
 
 kotlin { jvmToolchain(17) }
 
+tasks.withType<Test>().configureEach {
+    providers.gradleProperty("liveSubtitleFixtures").orNull?.let { directory ->
+        inputs.dir(directory)
+        systemProperty("subflow.liveSubtitleFixtures", directory)
+    }
+}
+
 dependencies {
+    implementation("org.tukaani:xz:1.10")
+    testImplementation("junit:junit:4.13.2")
     implementation("dev.ffmpegkit-maintained:llama-android:0.1.1")
     implementation(project(":translation-android"))
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))

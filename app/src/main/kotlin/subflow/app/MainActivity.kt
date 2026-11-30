@@ -41,6 +41,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         setIntent(Intent(this, MainActivity::class.java))
-        model.import(uris)
+        if (intent.type?.startsWith("video/") == true) {
+            model.finder.video(uris.firstOrNull(), intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString())
+        } else {
+            model.import(uris)
+        }
     }
 }

@@ -35,6 +35,7 @@ El flujo **Android APK** corre al abrir o actualizar un pull request, al hacer p
 
 El CI instala Android SDK 36 y Build Tools 35.0.0. Ejecuta las pruebas de parsers, traducción y búsqueda sin descargar modelos. Las pruebas con pesos de Opus-MT y archivos reales de AnimeTosho se activan por separado con rutas locales.
 
+<<<<<<< HEAD
 ### Publicación firmada
 
 En **Settings → Secrets and variables → Actions**, configura estos secretos de repositorio. Si ya tienes los equivalentes con prefijo `ANDROID_`, el workflow también los admite.
@@ -57,6 +58,8 @@ git push origin v0.2.0
 
 Tras las pruebas, el flujo firma y verifica las tres APK, genera `SHA256SUMS.txt` y publica los archivos en **Releases**. Las APK debug y de release tienen firmas distintas. Si el teléfono ya tiene una versión con otra firma, usar la debug con el mismo ID de app requiere desinstalar la anterior, lo que borra sus datos locales.
 
+=======
+>>>>>>> b52f8cd3a07ce06ba9f47ef541bd89aa1a90868e
 ## Probar la app
 
 1. Guarda un archivo `prueba.srt` con el ejemplo de abajo. Abre SubFlow y pulsa **Agregar archivos**. También puedes abrir el menú **Compartir con** de tu gestor de archivos y elegir SubFlow.

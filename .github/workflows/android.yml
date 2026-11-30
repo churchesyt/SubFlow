@@ -32,7 +32,7 @@ jobs:
       - name: Verify debug APK signatures
         run: |
           for abi in arm64-v8a armeabi-v7a x86_64; do
-            java -jar "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" verify +              --min-sdk-version 26 "app/build/outputs/apk/debug/app-$abi-debug.apk"
+            java -jar "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" verify --min-sdk-version 26 "app/build/outputs/apk/debug/app-$abi-debug.apk"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

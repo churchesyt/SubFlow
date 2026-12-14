@@ -4,11 +4,10 @@ import java.net.URI
 import java.text.Normalizer
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class Provider(val label: String) {
     TOSHO("AnimeTosho"), TSUKIHIME("TsukiHime"), OPEN("OpenSubtitles"), SUBDL("SubDL")
@@ -37,43 +36,57 @@ internal data class SubtitleHit(
 internal interface SubtitleProvider {
     val provider: Provider
     suspend fun search(query: EpisodeQuery): List<SubtitleHit>
+    suspend fun search(query: EpisodeQuery, onHits: (List<SubtitleHit>) -> Unit): List<SubtitleHit> = search(query)
     suspend fun download(hit: SubtitleHit, query: EpisodeQuery): DownloadedSubtitle
 }
 
 internal data class SearchResults(val hits: List<SubtitleHit>, val errors: Map<Provider, String>)
 internal data class DownloadedSubtitle(val name: String, val bytes: ByteArray)
+internal const val TRACKS_UNCHECKED = "No se pudieron comprobar las pistas"
 
-internal class SubtitleSearch {
+internal class SubtitleSearch(private val timeoutMs: Long = 55_000) {
     private val cache = linkedMapOf<Pair<Provider, EpisodeQuery>, Pair<Long, List<SubtitleHit>>>()
 
     fun clear() = cache.clear()
 
-    suspend fun search(providers: List<SubtitleProvider>, query: EpisodeQuery): SearchResults = supervisorScope {
-        val outcomes = providers.map { service ->
+    suspend fun search(providers: List<SubtitleProvider>, query: EpisodeQuery,
+        onProgress: (SearchResults) -> Unit = {}): SearchResults = supervisorScope {
+        val hits = linkedMapOf<String, SubtitleHit>()
+        val errors = linkedMapOf<Provider, String>()
+        val lock = Any()
+        fun snapshot() = SearchResults(hits.values.sortedWith(compareBy<SubtitleHit> { it.unavailable != null }
+            .thenBy { if (it.spanish) 0 else if (it.language == "en") 1 else 2 }
+            .thenByDescending { it.default }.thenByDescending { it.score ?: 0.0 }), errors.toMap())
+        fun publish(provider: Provider, added: List<SubtitleHit> = emptyList(), error: String? = null) = synchronized(lock) {
+            for (hit in added) hits[hit.resultKey] = hit
+            if (error != null) errors[provider] = error
+            onProgress(snapshot())
+        }
+        providers.map { service ->
             async {
                 val key = service.provider to query
                 val cached = cache[key]?.takeIf { System.nanoTime() - it.first < 300_000_000_000L }
                 try {
-                    val timeout = if (service.provider in setOf(Provider.TOSHO, Provider.TSUKIHIME)) 180_000L else 55_000L
-                    val hits = cached?.second ?: withTimeout(timeout) { service.search(query) }.also {
-                        if (cache.size >= 48) cache.remove(cache.keys.first())
-                        cache[key] = System.nanoTime() to it
+                    val complete = cached?.second ?: withTimeoutOrNull(timeoutMs) {
+                        service.search(query) { publish(service.provider, it) }
                     }
-                    Triple(service.provider, hits, null)
-                } catch (_: TimeoutCancellationException) {
-                    Triple(service.provider, emptyList(), "Tiempo de espera agotado")
+                    if (complete == null) {
+                        publish(service.provider, error = "Tiempo de espera agotado. Se conservaron las pistas encontradas.")
+                    } else {
+                        if (cached == null && complete.none { it.unavailable == TRACKS_UNCHECKED }) {
+                            if (cache.size >= 48) cache.remove(cache.keys.first())
+                            cache[key] = System.nanoTime() to complete
+                        }
+                        publish(service.provider, complete)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    Triple(service.provider, emptyList(), providerError(failure))
+                    publish(service.provider, error = providerError(failure))
                 }
             }
         }.awaitAll()
-        val hits = outcomes.flatMap { it.second }.distinctBy { it.resultKey }
-            .sortedWith(compareBy<SubtitleHit> { it.unavailable != null }
-                .thenBy { if (it.spanish) 0 else if (it.language == "en") 1 else 2 }
-                .thenByDescending { it.default }.thenByDescending { it.score ?: 0.0 })
-        SearchResults(hits, outcomes.mapNotNull { (provider, _, error) -> error?.let { provider to it } }.toMap())
+        snapshot()
     }
 }
 

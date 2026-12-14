@@ -105,7 +105,7 @@ Desde **Historial → Ver y editar → Editar**, elige un modelo descargado y pu
 
 Las descargas XZ y ZIP se abren automáticamente y el resultado se guarda en UTF-8 con el formato detectado. El nombre usa `Serie - S01E04.idioma.ext`. AnimeTosho publica pistas en el detalle del archivo y, para algunos releases de un episodio, en el detalle general. SubFlow lee ambas variantes del JSON y acepta `https://animetosho.net` como alias de la base del feed. El buscador valida los destinos de las redirecciones y aplica límites de 12 MiB a la descarga y de 32 MiB al contenido descomprimido. Las búsquedas exitosas se guardan cinco minutos en memoria. Los proveedores tienen límites independientes y los GET fallidos por cuota o errores transitorios se reintentan con espera.
 
-AnimeTosho y TsukiHime consultan los catálogos del episodio y comprueban títulos alternativos, temporada y número. Si un release está indexado pero no tiene una pista extraída que SubFlow pueda descargar, aparece con ese estado.
+AnimeTosho y TsukiHime consultan los catálogos del episodio y comprueban títulos alternativos, temporada y número. Las pistas aparecen conforme llegan. Puedes pulsar **Detener búsqueda** para conservar y usar los resultados parciales. Si un proveedor agota su tiempo de espera, sus pistas encontradas siguen disponibles. Si un release está indexado pero no tiene una pista extraída que SubFlow pueda descargar, aparece con ese estado.
 
 Para verificar el buscador sin claves y sin empaquetar una APK, ejecuta en PowerShell con el SDK configurado.
 

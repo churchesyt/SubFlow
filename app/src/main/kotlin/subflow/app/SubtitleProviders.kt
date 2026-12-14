@@ -5,6 +5,9 @@ import java.net.URI
 import java.util.Locale
 import java.net.URLEncoder
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -29,7 +32,9 @@ internal class AnimeToshoProvider(
 ) : SubtitleProvider {
     override val provider = Provider.TOSHO
 
-    override suspend fun search(query: EpisodeQuery): List<SubtitleHit> {
+    override suspend fun search(query: EpisodeQuery) = search(query) {}
+
+    override suspend fun search(query: EpisodeQuery, onHits: (List<SubtitleHit>) -> Unit): List<SubtitleHit> {
         val episode = query.episode.toString().padStart(2, '0')
         suspend fun releases(term: String) = paged("data") { offset ->
             fetch(queryUrl("$base/json/v1/search", "q" to term, "limit" to "100", "offset" to offset.toString()))
@@ -55,17 +60,17 @@ internal class AnimeToshoProvider(
                 release.flag("is_batch") && (aliases + query.title).any { titleMatches(name, it) } &&
                 (season == null || season == query.season)
         }
-        return matches.distinctBy { it.number("id") }.flatMap { release ->
-            val id = release.number("id") ?: return@flatMap emptyList()
-            val detail = optionalLookup { fetch(queryUrl("$base/json", "show" to "torrent", "id" to id.toString())) }
+        return resolveDetails(matches.distinctBy { it.number("id") }) { release ->
+            val id = release.number("id") ?: return@resolveDetails emptyList()
+            val detail = optionalLookup { fetch(queryUrl("$base/json", "show" to "torrent", "id" to id.toString()), quick = true) }
             val tracks = detail?.let { parseToshoTracks(it, query, release.toshoSeason(),
                 release.number("seeders")?.toDouble(), aliases) }.orEmpty()
-            tracks.ifEmpty { listOf(releaseOnly(provider, id, release.string("title"), detail != null)) }
+            tracks.ifEmpty { listOf(releaseOnly(provider, id, release.string("title"), detail != null)) }.also(onHits)
         }
     }
 
-    private suspend fun fetch(uri: URI): JsonObject {
-        val (final, data) = http.json(uri, activeToshoFeeds::contains)
+    private suspend fun fetch(uri: URI, quick: Boolean = false): JsonObject {
+        val (final, data) = http.json(uri, activeToshoFeeds::contains, quick = quick)
         if (final.host == "feed.animetosho.net" && final.host != URI.create(base).host) {
             base = "https://${final.host}"
             onRedirect(base)
@@ -85,7 +90,9 @@ private const val TSUKI_STORAGE = "storage.tsukihime.org"
 internal class TsukiHimeProvider(private val http: SubtitleHttp) : SubtitleProvider {
     override val provider = Provider.TSUKIHIME
 
-    override suspend fun search(query: EpisodeQuery): List<SubtitleHit> {
+    override suspend fun search(query: EpisodeQuery) = search(query) {}
+
+    override suspend fun search(query: EpisodeQuery, onHits: (List<SubtitleHit>) -> Unit): List<SubtitleHit> {
         val found = paged("results") { offset ->
             fetch(queryUrl("$TSUKI_API/search/torrents", "q" to query.title,
                 "limit" to "100", "offset" to offset.toString()))
@@ -103,19 +110,23 @@ internal class TsukiHimeProvider(private val http: SubtitleHttp) : SubtitleProvi
                     "limit" to "100", "offset" to offset.toString())) }
             }.orEmpty()
         }
-        return (episodeMatches + catalog).distinctBy { it.number("id") }.filter {
+        val releases = (episodeMatches + catalog).distinctBy { it.number("id") }.filter {
             matchesIndexedEpisode(it.string("name").orEmpty(), query, aliases, null)
-        }.flatMap { release ->
-            val id = release.number("id") ?: return@flatMap emptyList()
+        }
+        return resolveDetails(releases) { release ->
+            val id = release.number("id") ?: return@resolveDetails emptyList()
             val title = release.string("name")
-            if (release.string("state") != "completed") return@flatMap listOf(releaseOnly(provider, id, title, true))
-            val detail = optionalLookup { fetch(URI.create("$TSUKI_API/torrents/$id")) }
+            if (release.string("state") != "completed") {
+                return@resolveDetails listOf(releaseOnly(provider, id, title, true)).also(onHits)
+            }
+            val detail = optionalLookup { fetch(URI.create("$TSUKI_API/torrents/$id"), quick = true) }
             val tracks = detail?.let { parseTsukiTracks(it, query, aliases) }.orEmpty()
-            tracks.ifEmpty { listOf(releaseOnly(provider, id, title, detail != null)) }
+            tracks.ifEmpty { listOf(releaseOnly(provider, id, title, detail != null)) }.also(onHits)
         }
     }
 
-    private suspend fun fetch(uri: URI) = http.json(uri, { it == "api.tsukihime.org" }).second as JsonObject
+    private suspend fun fetch(uri: URI, quick: Boolean = false) =
+        http.json(uri, { it == "api.tsukihime.org" }, quick = quick).second as JsonObject
 
     override suspend fun download(hit: SubtitleHit, query: EpisodeQuery) =
         http.subtitle(requireNotNull(hit.url), { it == TSUKI_STORAGE }, query, hit)
@@ -195,7 +206,7 @@ private fun JsonObject.toshoSeason() = obj("series")?.number("tvdb_season")?.toI
 private fun JsonObject?.tsukiNames() = listOfNotNull(this?.string("title"), this?.string("english_title"))
     .filter(String::isNotBlank).toSet()
 
-private suspend fun <T> optionalLookup(fetch: suspend () -> T): T? = withTimeoutOrNull(18_000) {
+private suspend fun <T> optionalLookup(fetch: suspend () -> T): T? = withTimeoutOrNull(8_000) {
     try {
         fetch()
     } catch (cancelled: CancellationException) {
@@ -204,6 +215,12 @@ private suspend fun <T> optionalLookup(fetch: suspend () -> T): T? = withTimeout
         null
     }
 }
+
+private suspend fun resolveDetails(releases: List<JsonObject>,
+    lookup: suspend (JsonObject) -> List<SubtitleHit>): List<SubtitleHit> =
+    releases.chunked(4).flatMap { batch ->
+        coroutineScope { batch.map { release -> async { lookup(release) } }.awaitAll().flatten() }
+    }
 
 private suspend fun paged(key: String, fetch: suspend (Int) -> JsonObject): List<JsonObject> {
     val rows = linkedMapOf<Long, JsonObject>()
@@ -222,7 +239,7 @@ private suspend fun paged(key: String, fetch: suspend (Int) -> JsonObject): List
 
 private fun releaseOnly(provider: Provider, id: Long, title: String?, checked: Boolean) =
     SubtitleHit(provider, "release-$id", title ?: "Release $id", "und", "",
-        unavailable = if (checked) "Sin subtítulos descargables" else "No se pudieron comprobar las pistas", releaseId = id)
+        unavailable = if (checked) "Sin subtítulos descargables" else TRACKS_UNCHECKED, releaseId = id)
 
 internal class OpenSubtitlesProvider(private val key: String, private val http: SubtitleHttp) : SubtitleProvider {
     override val provider = Provider.OPEN

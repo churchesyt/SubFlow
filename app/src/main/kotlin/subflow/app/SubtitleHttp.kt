@@ -27,8 +27,8 @@ internal class SubtitleHttp(private val minimumIntervalMs: Long = 700) {
     private var nextMs: Long? = null
 
     suspend fun json(uri: URI, hosts: (String) -> Boolean, headers: Map<String, String> = emptyMap(),
-        post: String? = null): Pair<URI, JsonElement> =
-        request(uri, hosts, headers, post) { final, input, _, _ ->
+        post: String? = null, quick: Boolean = false): Pair<URI, JsonElement> =
+        request(uri, hosts, headers, post, quick) { final, input, _, _ ->
             final to Json.parseToJsonElement(readBytes(input, 6 * 1024 * 1024).decodeToString())
         }
 
@@ -45,16 +45,22 @@ internal class SubtitleHttp(private val minimumIntervalMs: Long = 700) {
         }
 
     private suspend fun <T> request(uri: URI, hosts: (String) -> Boolean, headers: Map<String, String> = emptyMap(),
-        post: String? = null, read: (URI, InputStream, String?, Long) -> T): T = mutex.withLock {
-        repeat(if (post == null) 3 else 1) { attempt ->
-            val now = System.nanoTime() / 1_000_000
-            val wait = nextMs?.minus(now) ?: 0L
-            if (wait > 15_000) throw IOException("El proveedor pidió esperar antes de volver a intentar")
-            if (wait > 0) delay(wait)
-            val firstAllowed = System.nanoTime() / 1_000_000 + minimumIntervalMs
-            nextMs = firstAllowed
+        post: String? = null, quick: Boolean = false, read: (URI, InputStream, String?, Long) -> T): T {
+        val attempts = if (post != null || quick) 1 else 3
+        repeat(attempts) { attempt ->
+            while (true) {
+                val wait = mutex.withLock {
+                    val now = System.nanoTime() / 1_000_000
+                    val remaining = nextMs?.minus(now) ?: 0L
+                    if (remaining <= 0) nextMs = now + minimumIntervalMs
+                    remaining
+                }
+                if (wait > 15_000) throw IOException("El proveedor pidió esperar antes de volver a intentar")
+                if (wait <= 0) break
+                delay(wait)
+            }
             try {
-                return@withLock runInterruptible(Dispatchers.IO) { exchange(uri, hosts, headers, post, read) }
+                return runInterruptible(Dispatchers.IO) { exchange(uri, hosts, headers, post, quick, read) }
             } catch (failure: IOException) {
                 val transient = when (failure) {
                     is HttpFailure -> failure.status == 429 || failure.status in 500..599
@@ -63,14 +69,17 @@ internal class SubtitleHttp(private val minimumIntervalMs: Long = 700) {
                 }
                 if (!transient) throw failure
                 val waitMs = (failure as? HttpFailure)?.waitMs ?: ((1_000L shl attempt) + kotlin.random.Random.nextLong(250))
-                nextMs = maxOf(firstAllowed, System.nanoTime() / 1_000_000 + waitMs)
-                if (post != null || attempt == 2) throw failure
+                if (!quick || failure is HttpFailure) mutex.withLock {
+                    val until = System.nanoTime() / 1_000_000 + waitMs
+                    nextMs = maxOf(nextMs ?: until, until)
+                }
+                if (attempt == attempts - 1) throw failure
             }
         }
         error("Sin respuesta del proveedor")
     }
 
-    private fun <T> exchange(start: URI, hosts: (String) -> Boolean, headers: Map<String, String>, post: String?,
+    private fun <T> exchange(start: URI, hosts: (String) -> Boolean, headers: Map<String, String>, post: String?, quick: Boolean,
         read: (URI, InputStream, String?, Long) -> T): T {
         var uri = start
         repeat(5) {
@@ -78,8 +87,8 @@ internal class SubtitleHttp(private val minimumIntervalMs: Long = 700) {
             val connection = uri.toURL().openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false
-                connection.connectTimeout = 7_000
-                connection.readTimeout = 12_000
+                connection.connectTimeout = if (quick) 4_000 else 7_000
+                connection.readTimeout = if (quick) 5_000 else 12_000
                 connection.setRequestProperty("User-Agent", "SubFlow v0.1.0")
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 if (uri.host.equals(start.host, true)) headers.forEach { (key, value) ->

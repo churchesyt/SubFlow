@@ -32,6 +32,7 @@ internal data class FinderState(
     val base: String = DEFAULT_TOSHO,
     val includeSpecial: Boolean = false,
     val busy: Boolean = false,
+    val searching: Boolean = false,
     val searched: Boolean = false,
     val query: EpisodeQuery? = null,
     val results: SearchResults = SearchResults(emptyList(), emptyMap()),
@@ -50,7 +51,7 @@ internal class SubtitleFinder(
     private val keys = listOf(Provider.OPEN, Provider.SUBDL).associateWith {
         GeminiKeyStore(context, "subtitle_finder_${it.name.lowercase()}_secrets")
     }
-    private val http = Provider.entries.associateWith { SubtitleHttp(if (it == Provider.TOSHO) 1_000 else 700) }
+    private val http = Provider.entries.associateWith { SubtitleHttp() }
     private val search = SubtitleSearch()
     private val mutable = MutableStateFlow(FinderState(enabled = Provider.entries.filterTo(mutableSetOf()) {
         prefs.getBoolean(it.name, it == Provider.TOSHO || it == Provider.TSUKIHIME)
@@ -120,9 +121,16 @@ internal class SubtitleFinder(
         val query = EpisodeQuery(current.title.trim(), current.season.toIntOrNull() ?: -1, current.episode.toIntOrNull() ?: -1)
         require(current.enabled.isNotEmpty()) { "Activa al menos un proveedor" }
         val providers = withContext(Dispatchers.IO) { current.enabled.associateWith { provider(it, current.base) } }
-        val result = search.search(providers.values.filterNotNull(), query)
         val missing = providers.filterValues { it == null }.keys.associateWith { "Configura la clave en Proveedores" }
-        edit { it.copy(searched = true, query = query, results = result.copy(errors = result.errors + missing), saved = null) }
+        edit { it.copy(searching = true, searched = true, query = query,
+            results = SearchResults(emptyList(), missing), saved = null) }
+        search.search(providers.values.filterNotNull(), query) { result ->
+            edit { it.copy(results = result.copy(errors = result.errors + missing)) }
+        }
+    }
+
+    fun stopSearch() {
+        if (state.value.searching) job?.cancel()
     }
 
     fun download(hit: SubtitleHit, translate: Boolean, chooseFile: Boolean = false) = work {
@@ -213,7 +221,7 @@ internal class SubtitleFinder(
             } catch (failure: Exception) {
                 edit { it.copy(message = providerError(failure)) }
             } finally {
-                edit { it.copy(busy = false) }
+                edit { it.copy(busy = false, searching = false) }
             }
         }
     }

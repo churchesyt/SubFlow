@@ -108,7 +108,10 @@ internal fun SubtitleFinderScreen(finder: SubtitleFinder, state: FinderState) {
                 }
             }
         }
-        if (state.busy) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+        if (state.busy) item {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (state.searching) TextButton(onClick = finder::stopSearch) { Text("Detener búsqueda") }
+        }
         state.message?.let { message -> item { Text(message) } }
         if (!state.settings) {
             state.saved?.let { (uri, file) ->

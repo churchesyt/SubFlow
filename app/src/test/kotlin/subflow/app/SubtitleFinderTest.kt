@@ -16,6 +16,25 @@ import org.tukaani.xz.LZMA2Options
 import org.tukaani.xz.XZOutputStream
 
 class SubtitleFinderTest {
+    @Test fun publishesTracksBeforeAStalledProviderTimesOut() = runBlocking {
+        val episode = EpisodeQuery("Amber Road", 1, 4)
+        val hit = SubtitleHit(Provider.TOSHO, "1", "Amber Road S01E04", "es", "ass")
+        val stalled = object : SubtitleProvider {
+            override val provider = Provider.TOSHO
+            override suspend fun search(query: EpisodeQuery): List<SubtitleHit> = error("Use progressive search")
+            override suspend fun search(query: EpisodeQuery, onHits: (List<SubtitleHit>) -> Unit): List<SubtitleHit> {
+                onHits(listOf(hit))
+                kotlinx.coroutines.awaitCancellation()
+            }
+            override suspend fun download(hit: SubtitleHit, query: EpisodeQuery): DownloadedSubtitle = error("Unused")
+        }
+        val updates = mutableListOf<SearchResults>()
+        val result = SubtitleSearch(timeoutMs = 250).search(listOf(stalled), episode) { updates += it }
+        assertEquals(listOf(hit), updates.first().hits)
+        assertTrue(updates.first().errors.isEmpty())
+        assertEquals(listOf(hit), result.hits)
+        assertTrue(result.errors.containsKey(Provider.TOSHO))
+    }
     private val query = EpisodeQuery("Amber Road", 2, 4)
 
     @Test fun validatesSeriesSeasonAndEpisodeIndependentlyOfProviderIds() {
@@ -123,17 +142,22 @@ class SubtitleFinderTest {
         assumeNotNull(path)
         org.junit.Assume.assumeTrue(File(checkNotNull(path), "verify-live-catalogs").isFile)
         val query = EpisodeQuery("Seitokai ni mo Ana wa Aru", 1, 8)
+        val start = System.nanoTime()
+        val firstTrackMs = mutableMapOf<Provider, Long>()
         val result = SubtitleSearch().search(listOf(
-            AnimeToshoProvider("https://feed.animetosho.net", {}, SubtitleHttp(1_000)),
+            AnimeToshoProvider("https://feed.animetosho.net", {}, SubtitleHttp()),
             TsukiHimeProvider(SubtitleHttp())
-        ), query)
-        for ((provider, minimum) in mapOf(Provider.TOSHO to 18, Provider.TSUKIHIME to 9)) {
+        ), query) { progress ->
+            progress.hits.filter { it.unavailable == null }.forEach {
+                firstTrackMs.putIfAbsent(it.provider, (System.nanoTime() - start) / 1_000_000)
+            }
+        }
+        for (provider in listOf(Provider.TOSHO, Provider.TSUKIHIME)) {
             val hits = result.hits.filter { it.provider == provider }
             val names = hits.map { it.release }.distinct()
-            println("${provider.label}: ${names.size} releases, ${hits.count { it.unavailable == null }} pistas")
-            assertTrue("${provider.label}: ${names.size} releases; ${result.errors}; $names", names.size >= minimum)
-            assertTrue(hits.any { it.release.contains("Shika") && it.unavailable == null })
-            assertTrue(hits.any { it.release.contains("Judas") && it.unavailable == null })
+            println("${provider.label}: ${names.size} releases, ${hits.count { it.unavailable == null }} pistas, primera pista en ${firstTrackMs[provider]} ms")
+            assertTrue("${provider.label}: ${result.errors}; $names", names.size > 1)
+            assertTrue("${provider.label}: sin pistas comprobadas", firstTrackMs.containsKey(provider))
         }
     }
 

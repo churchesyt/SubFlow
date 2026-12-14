@@ -28,7 +28,7 @@ jobs:
         with:
           packages: platform-tools platforms;android-36 build-tools;35.0.0
       - name: Run tests and package debug APKs
-        run: bash ./gradlew --no-daemon --max-workers=2 :subtitle:test :translation:test :app:testDebugUnitTest :app:assembleDebug
+        run: bash scripts/gradle-ci.sh :subtitle:test :translation:test :app:testDebugUnitTest :app:assembleDebug
       - name: Verify debug APK signatures
         run: |
           for abi in arm64-v8a armeabi-v7a x86_64; do
@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          bash ./gradlew --no-daemon --max-workers=2 :app:assembleRelease
+          bash scripts/gradle-ci.sh :app:assembleRelease
           jq -e --arg version "${TAG#v}" '
             (.elements | length == 3) and
             all(.elements[]; .versionName == $version and .versionCode > 0)

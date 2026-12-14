@@ -5,7 +5,7 @@ log="$(mktemp)"
 trap 'rm -f -- "$log"' EXIT
 
 for delay_seconds in 30 60 0; do
-    if bash ./gradlew --no-daemon --max-workers=2 "$@" 2>&1 | tee "$log"; then
+    if bash ./gradlew --no-daemon --max-workers=2 --console=plain --info "$@" 2>&1 | tee "$log"; then
         exit 0
     else
         status=${PIPESTATUS[0]}

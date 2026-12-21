@@ -16,6 +16,24 @@ import org.tukaani.xz.LZMA2Options
 import org.tukaani.xz.XZOutputStream
 
 class SubtitleFinderTest {
+    @Test fun subtitleCatMatchesEpisodeVariantsAndEscapesRawDownloadPaths() {
+        val page = URI.create("https://www.subtitlecat.com/index.php")
+        val query = EpisodeQuery("Kemonokko Tsuushin", 1, 2)
+        val releases = subtitleCatReleases(page, """
+            <a href="subs/1/named.html">Watch Kemonokko Tsuushin Episode 2 Online in 4K</a>
+            <a href="subs/2/dashed.html">[Group] Kemonokko Tsuushin - 02 [1080p].eng</a>
+            <a href="subs/3/plain.html">Kemonokko Tsuushin The Animation 02</a>
+            <a href="subs/4/other.html">Kemonokko Tsuushin The Animation 03</a>
+            <a href="subs/5/season.html">Kemonokko Tsuushin S02E02</a>
+        """, query)
+        assertEquals(listOf("/subs/1/named.html", "/subs/2/dashed.html", "/subs/3/plain.html"),
+            releases.map { it.first.path })
+        val tracks = subtitleCatTracks(releases[1].first,
+            """<a id="download_es-419" href="/subs/2/[Group] Kemonokko Tsuushin - 02-es-419.srt">Download</a>""",
+            releases[1].second)
+        assertEquals("/subs/2/%5BGroup%5D%20Kemonokko%20Tsuushin%20-%2002-es-419.srt", tracks.single().url?.rawPath)
+    }
+
     @Test fun subtitleCatFindsMatchingEpisodeAndOnlyDownloadableTracks() {
         val search = URI.create("https://www.subtitlecat.com/index.php?search=Hawkeye")
         val releases = subtitleCatReleases(search, """

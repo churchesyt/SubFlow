@@ -16,6 +16,23 @@ import org.tukaani.xz.LZMA2Options
 import org.tukaani.xz.XZOutputStream
 
 class SubtitleFinderTest {
+    @Test fun subtitleCatFindsMatchingEpisodeAndOnlyDownloadableTracks() {
+        val search = URI.create("https://www.subtitlecat.com/index.php?search=Hawkeye")
+        val releases = subtitleCatReleases(search, """
+            <a href="subs/326/Hawkeye.S01E05.html">Hawkeye.S01E05</a>
+            <a href="subs/326/Hawkeye.S01E04.html">Hawkeye.S01E04</a>
+        """, EpisodeQuery("Hawkeye", 1, 5))
+        val (page, title) = releases.single()
+        val tracks = subtitleCatTracks(page, """
+            <a id="download_en" href="/subs/329/Hawkeye-en.srt">Download</a>
+            <a id="download_es-419" href="/subs/329/Hawkeye-es-419.srt">Download</a>
+            <a id="download_es" href="https://example.org/subs/329/Hawkeye-es.srt">Download</a>
+            <button id="translate_fr">Translate</button>
+        """, title)
+        assertEquals(listOf("en", "es-419"), tracks.map { it.language })
+        assertEquals("/subs/329/Hawkeye-en.srt", tracks.first().url?.path)
+    }
+
     @Test fun publishesTracksBeforeAStalledProviderTimesOut() = runBlocking {
         val episode = EpisodeQuery("Amber Road", 1, 4)
         val hit = SubtitleHit(Provider.TOSHO, "1", "Amber Road S01E04", "es", "ass")

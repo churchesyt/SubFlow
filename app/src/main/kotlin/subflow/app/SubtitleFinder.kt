@@ -176,6 +176,7 @@ internal class SubtitleFinder(
         return when (provider) {
             Provider.TOSHO -> AnimeToshoProvider(base, ::rememberBase, client)
             Provider.TSUKIHIME -> TsukiHimeProvider(client)
+            Provider.SUBTITLE_CAT -> SubtitleCatProvider(client)
             Provider.OPEN -> runCatching { keys.getValue(provider).read() }.getOrNull()?.let { OpenSubtitlesProvider(it, client) }
             Provider.SUBDL -> runCatching { keys.getValue(provider).read() }.getOrNull()?.let { SubDlProvider(it, client) }
         }

@@ -10,7 +10,8 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class Provider(val label: String) {
-    TOSHO("AnimeTosho"), TSUKIHIME("TsukiHime"), OPEN("OpenSubtitles"), SUBDL("SubDL")
+    TOSHO("AnimeTosho"), TSUKIHIME("TsukiHime"), OPEN("OpenSubtitles"), SUBDL("SubDL"),
+    SUBTITLE_CAT("Subtitle Cat")
 }
 
 internal data class EpisodeQuery(val title: String, val season: Int, val episode: Int) {

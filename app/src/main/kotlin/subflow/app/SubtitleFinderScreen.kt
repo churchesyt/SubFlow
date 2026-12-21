@@ -67,7 +67,7 @@ internal fun SubtitleFinderScreen(finder: SubtitleFinder, state: FinderState) {
                             OutlinedTextField(base, { base = it }, label = { Text("Base HTTPS") }, singleLine = true,
                                 modifier = Modifier.fillMaxWidth(), enabled = !state.busy)
                             TextButton(onClick = { finder.saveBase(base) }, enabled = !state.busy) { Text("Guardar base") }
-                        } else if (provider == Provider.TSUKIHIME) {
+                        } else if (provider == Provider.TSUKIHIME || provider == Provider.SUBTITLE_CAT) {
                             Text("Acceso público", style = MaterialTheme.typography.bodySmall)
                         } else {
                             var key by remember { mutableStateOf("") }

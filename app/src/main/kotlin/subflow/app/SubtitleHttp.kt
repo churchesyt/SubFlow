@@ -26,6 +26,11 @@ internal class SubtitleHttp(private val minimumIntervalMs: Long = 700) {
     private val mutex = Mutex()
     private var nextMs: Long? = null
 
+    suspend fun html(uri: URI, hosts: (String) -> Boolean): Pair<URI, String> =
+        request(uri, hosts, quick = true) { final, input, _, _ ->
+            final to readBytes(input, 2 * 1024 * 1024).decodeToString()
+        }
+
     suspend fun json(uri: URI, hosts: (String) -> Boolean, headers: Map<String, String> = emptyMap(),
         post: String? = null, quick: Boolean = false): Pair<URI, JsonElement> =
         request(uri, hosts, headers, post, quick) { final, input, _, _ ->

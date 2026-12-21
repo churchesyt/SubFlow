@@ -96,6 +96,20 @@ Desde **Historial → Ver y editar → Editar**, elige un modelo descargado y pu
 2. En SubFlow elige **Gemini**, pega la clave y pulsa **Guardar clave**.
 3. Empieza con `gemini-3.1-flash-lite` o indica otro ID disponible en tu proyecto que admita salida estructurada. Las solicitudes se imputan a la cuota del proyecto asociado con la clave. [Documentación de las claves de Gemini](https://ai.google.dev/gemini-api/docs/api-key) · [Ficha de Gemini 3.1 Flash-Lite](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite)
 
+Puedes añadir varias claves de Gemini en **Traducir**. Pégalas una por línea o añádelas por separado. Si una devuelve HTTP 429, SubFlow respeta su periodo de espera y prueba otra clave configurada. Las claves del mismo proyecto comparten cuota. El selector incluye modelos de texto predefinidos y admite un ID personalizado. Comprueba la disponibilidad y el plan del modelo en tu proyecto. [Modelos de Gemini](https://aistudio.google.com/docs/models) · [Cuotas de Gemini](https://aistudio.google.com/docs/rate-limits)
+
+**Groq** está disponible como motor experimental. Guarda una clave de Groq y selecciona GPT-OSS 20B o 120B. La app envía el texto y el contexto, y verifica que la respuesta incluya todos los identificadores del lote. Groq ofrece un plan gratuito con límites por organización. [Claves de Groq](https://console.groq.com/keys) · [Cuotas de Groq](https://console.groq.com/docs/rate-limits)
+
+### Diagnóstico de una traducción detenida
+
+Con la APK debug y el teléfono conectado con depuración USB, inicia este comando antes de importar o reanudar el archivo problemático. Cuando se detenga el avance, espera unos momentos, pulsa **Ctrl+C** y comparte `subflow-traduccion.log`.
+
+```powershell
+adb logcat -T 1 -v threadtime 'SubFlowTranslate:D' '*:S' | Tee-Object -FilePath subflow-traduccion.log
+```
+
+El registro muestra el motor, los grupos y fragmentos del lote, los estados HTTP y los checkpoints. Omite las claves y el contenido de los subtítulos.
+
 ## Buscar y descargar subtítulos
 
 1. Abre la pestaña **Buscar**. Introduce título, temporada y episodio. También puedes compartir un video con SubFlow y completar los datos que falten.

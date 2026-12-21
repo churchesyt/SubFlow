@@ -6,8 +6,53 @@ import org.junit.Test
 import subflow.subtitle.SubtitleParser
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
 
 class GeminiBatchTest {
+    @Test fun rotatesAfterQuotaAndKeepsUsingTheWorkingKey() = runBlocking {
+        val keys = mutableListOf<String>()
+        val limiters = mutableMapOf<String, GeminiRateLimiter>()
+        val engine = GeminiEngine("gemini-test", { null }, 8, null, GeminiRateLimiter(),
+            keyPool = { listOf("first", "second") }, limiterForKey = { key ->
+                limiters.getOrPut(key) { GeminiRateLimiter({ 0L }, {}) }
+            }) { _, key, _ ->
+            keys += key
+            if (key == "first") GeminiHttpResponse(429, "{}", "120") else reply(listOf(4))
+        }
+        val units = listOf(TranslationUnit(4, "Hello."))
+        repeat(2) { assertEquals(mapOf(4 to "Hola."), engine.translate(units, TranslationOptions())) }
+        assertEquals(listOf("first", "second", "second"), keys)
+    }
+
+    @Test fun groqSendsStructuredChatAndValidatesIds() = runBlocking {
+        val engine = GroqEngine("openai/gpt-oss-20b", { "test" }, GeminiRateLimiter({ 0L }, {})) { key, body ->
+            assertEquals("test", key)
+            assertTrue(body.contains("\"strict\":true"))
+            val content = JsonPrimitive("""{"translations":[{"id":4,"text":"Hola."}]}""")
+            GeminiHttpResponse(200, """{"choices":[{"finish_reason":"stop","message":{"content":$content}}]}""")
+        }
+        assertEquals(mapOf(4 to "Hola."), engine.translate(listOf(TranslationUnit(4, "Hello.")), TranslationOptions()))
+    }
+    @Test fun groqSplitsRejectedBatchAndCombinesValidatedIds() = runBlocking {
+        var time = 0L
+        val requests = mutableListOf<List<Int>>()
+        val engine = GroqEngine("openai/gpt-oss-20b", { "test" }, GeminiRateLimiter({ time }, { time += it })) { _, body ->
+            val user = Json.parseToJsonElement(body).jsonObject.getValue("messages").jsonArray.last().jsonObject
+            val payload = Json.parseToJsonElement(user.getValue("content").jsonPrimitive.content)
+            val ids = payload.jsonObject.getValue("units").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.int }
+            requests += ids
+            if (ids.size == 2) {
+                GeminiHttpResponse(400, """{"error":{"code":"json_validate_failed"}}""")
+            } else {
+                val content = JsonPrimitive("""{"translations":[{"id":${ids.single()},"text":"Hola."}]}""")
+                GeminiHttpResponse(200, """{"choices":[{"finish_reason":"stop","message":{"content":$content}}]}""")
+            }
+        }
+        val units = listOf(TranslationUnit(4, "Hello."), TranslationUnit(9, "Hi."))
+        assertEquals(mapOf(4 to "Hola.", 9 to "Hola."), engine.translate(units, TranslationOptions()))
+        assertEquals(listOf(listOf(4, 9), listOf(4), listOf(9)), requests)
+    }
+
     @Test fun sendsSixRequestsForSixHundredLines() = runBlocking {
         var time = 0L
         val starts = mutableListOf<Long>()
@@ -47,7 +92,7 @@ class GeminiBatchTest {
         assertEquals(mapOf(7 to "Hola."), engine.translate(listOf(TranslationUnit(7, "Hello.")), TranslationOptions()))
         assertEquals(listOf(0L, 4_500L), starts)
         assertEquals(listOf(EngineEvent.Request, EngineEvent.Failure("HTTP 429"), EngineEvent.Retry,
-            EngineEvent.Request, EngineEvent.Usage(23, 10, 2)), events)
+            EngineEvent.Request, EngineEvent.Usage(23, 10, 2)), events.filterNot { it is EngineEvent.Diagnostic })
     }
 
     @Test fun fallsBackOnRemainingLinesAfterResumingACheckpoint() = runBlocking {

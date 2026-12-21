@@ -25,15 +25,17 @@ internal data class JobConfig(
     val mlKitContext: Boolean = true,
     val geminiRpm: String = "8",
     val geminiAlternate: String = "gemini-3.5-flash-lite",
-    val fallbackEngine: String? = null
+    val fallbackEngine: String? = null,
+    val groqModel: String = "openai/gpt-oss-20b"
 ) {
     val kind: EngineKind get() = EngineKind.valueOf(engine)
 
     val localFallback: EngineKind?
         get() = fallbackEngine?.takeIf(String::isNotEmpty)?.let(EngineKind::valueOf)
-            ?: EngineKind.ML_KIT.takeIf { fallbackEngine == null && (kind == EngineKind.GEMINI || kind.gemma != null) }
+            ?: EngineKind.ML_KIT.takeIf { fallbackEngine == null && (kind.cloud || kind.gemma != null) }
 
-    fun createEngine(engines: AndroidEngines) = engines.create(kind, model.trim(), wifiOnly, mlKitContext,
+    fun createEngine(engines: AndroidEngines) = engines.create(kind,
+        if (kind == EngineKind.GROQ) groqModel else model.trim(), wifiOnly, mlKitContext,
         if (kind == EngineKind.GEMINI) {
             geminiRpm.trim().toIntOrNull() ?: throw IllegalArgumentException("Introduce un límite válido de solicitudes por minuto")
         } else 8,
@@ -90,6 +92,7 @@ internal data class TranslationStats(
             outputTokens = outputTokens + event.output, thinkingTokens = thinkingTokens + event.thinking)
         is EngineEvent.LocalTokens -> copy(localTokens = localTokens + event.output)
         is EngineEvent.Switched -> copy(lastSwitch = "${event.engine}: ${event.reason}")
+        is EngineEvent.Diagnostic -> this
     }
 }
 

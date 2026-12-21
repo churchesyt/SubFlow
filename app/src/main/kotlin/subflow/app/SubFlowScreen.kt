@@ -52,13 +52,17 @@ internal fun SubFlowScreen(model: MainViewModel) {
     val selected by model.selected.collectAsStateWithLifecycle()
     val active by model.active.collectAsStateWithLifecycle()
     val busy by model.busy.collectAsStateWithLifecycle()
-    val keyStored by model.keyStored.collectAsStateWithLifecycle()
+    val geminiKeyCount by model.geminiKeyCount.collectAsStateWithLifecycle()
+    val groqKeyStored by model.groqKeyStored.collectAsStateWithLifecycle()
     val preview by model.preview.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     var history by rememberSaveable { mutableStateOf(false) }
     var modelsOpen by rememberSaveable { mutableStateOf(false) }
     var exporting by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
+    var historySelection by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var selectingHistory by rememberSaveable { mutableStateOf(false) }
+    var deletingHistory by rememberSaveable { mutableStateOf<ArrayList<String>?>(null) }
     var removing by rememberSaveable { mutableStateOf<String?>(null) }
     var cancelling by rememberSaveable { mutableStateOf<String?>(null) }
     val snack = remember { SnackbarHostState() }
@@ -149,6 +153,22 @@ internal fun SubFlowScreen(model: MainViewModel) {
                 dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancelar") } }
             )
         }
+        deletingHistory?.let { ids ->
+            AlertDialog(
+                onDismissRequest = { deletingHistory = null },
+                title = { Text("¿Borrar ${ids.size} traducciones?") },
+                text = { Text("Se borrarán las copias guardadas en SubFlow. Los archivos exportados seguirán en su carpeta.") },
+                confirmButton = {
+                    TextButton(enabled = !busy, onClick = {
+                        deletingHistory = null
+                        historySelection = arrayListOf()
+                        selectingHistory = false
+                        model.deleteTranslations(ids)
+                    }) { Text("Borrar", color = colors.error) }
+                },
+                dismissButton = { TextButton(onClick = { deletingHistory = null }) { Text("Cancelar") } }
+            )
+        }
         Scaffold(
             modifier = Modifier.imePadding(),
             containerColor = colors.background,
@@ -216,6 +236,8 @@ internal fun SubFlowScreen(model: MainViewModel) {
                                 shape = SegmentedButtonDefaults.itemShape(2, 3)) { Text("Historial") }
                         }
                         val unfinished = jobs.filter { it.status != JobStatus.DONE }
+                        val completed = jobs.filter { it.status == JobStatus.DONE }
+                        val selectedHistoryIds = completed.map { it.id }.filter { it in historySelection }
                         val configured = unfinished.filter { it.config != null && it.id != active?.id }
                         val selectedCount = unfinished.count { it.config == null && it.id in selected }
                         val current = jobs.find { it.id == active?.id }
@@ -226,22 +248,39 @@ internal fun SubFlowScreen(model: MainViewModel) {
                                 ProgressCard(running, current, model::pause) { cancelling = running.id }
                             }
                             if (history) {
-                                val complete = jobs.count { it.status == JobStatus.DONE }
                                 item("history-header") {
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Archivos", style = MaterialTheme.typography.titleLarge)
-                                        OutlinedButton(enabled = complete > 0 && !busy,
-                                            onClick = { pickFolder.launch(null) }) { Text("Exportar terminados") }
+                                    Column {
+                                        Text("Traducciones terminadas", style = MaterialTheme.typography.titleLarge)
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            if (selectingHistory) {
+                                                TextButton(onClick = {
+                                                    selectingHistory = false
+                                                    historySelection = arrayListOf()
+                                                }) { Text("Cancelar selección") }
+                                                TextButton(enabled = selectedHistoryIds.isNotEmpty() && !busy,
+                                                    onClick = { deletingHistory = ArrayList(selectedHistoryIds) }) {
+                                                    Text("Borrar seleccionadas (${selectedHistoryIds.size})", color = colors.error)
+                                                }
+                                            } else {
+                                                OutlinedButton(enabled = completed.isNotEmpty() && !busy,
+                                                    onClick = { pickFolder.launch(null) }) { Text("Exportar terminados") }
+                                                TextButton(enabled = completed.isNotEmpty() && !busy,
+                                                    onClick = { selectingHistory = true }) { Text("Seleccionar") }
+                                                TextButton(enabled = completed.isNotEmpty() && !busy,
+                                                    onClick = { deletingHistory = ArrayList(completed.map { it.id }) }) {
+                                                    Text("Borrar todo", color = colors.error)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                                if (jobs.isEmpty()) item("history-empty") { Text("El historial está vacío.") }
+                                if (completed.isEmpty()) item("history-empty") { Text("El historial está vacío.") }
                             } else {
                                 item("pick") {
                                     ImportCard { picker.launch(arrayOf("*/*")) }
                                 }
                                 item("options") {
-                                    TranslationSettings(config, model, keyStored, busy)
+                                    TranslationSettings(config, model, geminiKeyCount, groqKeyStored, busy)
                                 }
                                 item("queue-heading") {
                                     Row(verticalAlignment = Alignment.CenterVertically,
@@ -266,11 +305,18 @@ internal fun SubFlowScreen(model: MainViewModel) {
                                     }
                                 }
                             }
-                            items(if (history) jobs else unfinished, key = { it.id }) { job ->
-                                JobCard(job, selected = !history && job.config == null && job.id in selected,
-                                    selectable = !history && job.config == null,
+                            items(if (history) completed else unfinished, key = { it.id }) { job ->
+                                JobCard(job, selected = if (history) job.id in historySelection else job.id in selected,
+                                    selectable = if (history) selectingHistory else job.config == null,
                                     enabled = !busy && active == null,
-                                    onToggle = { model.toggle(job.id) },
+                                    onToggle = {
+                                        if (history) {
+                                            historySelection = ArrayList(
+                                                if (job.id in historySelection) historySelection - job.id
+                                                else historySelection + job.id
+                                            )
+                                        } else model.toggle(job.id)
+                                    },
                                     onPreview = { model.showPreview(job.id) },
                                     onResume = { model.resume(listOf(job.id)) },
                                     onReconfigure = {
@@ -278,7 +324,7 @@ internal fun SubFlowScreen(model: MainViewModel) {
                                         history = false
                                     },
                                     onExport = { saveJob(job) },
-                                    onDelete = if (history && !busy && job.status == JobStatus.DONE) {
+                                    onDelete = if (history && !busy && !selectingHistory) {
                                         { deleting = job.id }
                                     } else null,
                                     onRemove = if (!history && !busy && job.status != JobStatus.TRANSLATING &&
@@ -321,7 +367,8 @@ private fun ImportCard(onPick: () -> Unit) {
 }
 
 @Composable
-private fun TranslationSettings(config: JobConfig, model: MainViewModel, keyStored: Boolean, busy: Boolean) {
+private fun TranslationSettings(config: JobConfig, model: MainViewModel, geminiKeyCount: Int,
+    groqKeyStored: Boolean, busy: Boolean) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     var password by remember { mutableStateOf("") }
     var customLanguage by rememberSaveable { mutableStateOf(false) }
@@ -350,7 +397,7 @@ private fun TranslationSettings(config: JobConfig, model: MainViewModel, keyStor
                     }
                 }
                 if (!kind.englishOnly) {
-                    val choices = if (kind == EngineKind.GEMINI) languages + ("" to "Otro idioma") else languages
+                    val choices = if (kind.cloud) languages + ("" to "Otro idioma") else languages
                     Choose(selectedLanguage, choices) { code ->
                         customLanguage = code.isEmpty()
                         if (code.isNotEmpty()) model.configure { it.copy(language = code) }
@@ -365,29 +412,47 @@ private fun TranslationSettings(config: JobConfig, model: MainViewModel, keyStor
                 Text(status,
                     style = MaterialTheme.typography.bodySmall)
             }
-            if (kind == EngineKind.GEMINI) {
-                Text("Gemini envía a Google el texto y el contexto de los subtítulos.",
+            if (kind.cloud) {
+                Text("${kind.title} recibe el texto y el contexto de los subtítulos.",
                     style = MaterialTheme.typography.bodySmall)
                 if (customLanguage) OutlinedTextField(config.language,
                     { value -> model.configure { it.copy(language = value.trim()) } },
                     modifier = Modifier.fillMaxWidth(), singleLine = true,
                     label = { Text("Código de idioma (BCP 47)") })
-                OutlinedTextField(config.model, { value -> model.configure { it.copy(model = value) } },
-                    modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("ID del modelo Gemini") })
+                if (kind == EngineKind.GEMINI) {
+                    Choose(config.model, geminiModels.map { it to it }) { selected ->
+                        model.configure { it.copy(model = selected) }
+                    }
+                    OutlinedTextField(config.model, { value -> model.configure { it.copy(model = value) } },
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("ID del modelo Gemini") })
+                } else Choose(config.groqModel, subflow.translation.GroqEngine.MODELS.map { it to it }) { selected ->
+                    model.configure { it.copy(groqModel = selected) }
+                }
                 OutlinedTextField(password, { password = it }, modifier = Modifier.fillMaxWidth(),
-                    label = { Text(if (keyStored) "Cambiar clave de Gemini" else "Clave de la API de Gemini") },
-                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    label = { Text(if (kind == EngineKind.GEMINI) "Claves Gemini · una por línea" else "Clave de Groq") },
+                    singleLine = kind == EngineKind.GROQ, maxLines = if (kind == EngineKind.GROQ) 1 else 4,
+                    visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(enabled = !busy && password.isNotBlank(), onClick = {
-                        model.saveKey(password)
+                        if (kind == EngineKind.GEMINI) model.addGeminiKeys(password) else model.saveGroqKey(password)
                         password = ""
-                    }) { Text("Guardar clave") }
-                    if (keyStored) TextButton(enabled = !busy, onClick = { model.saveKey(null) }) { Text("Quitar") }
+                    }) { Text(if (kind == EngineKind.GEMINI) "Añadir claves" else "Guardar clave") }
+                    if (kind == EngineKind.GROQ && groqKeyStored) {
+                        TextButton(enabled = !busy, onClick = { model.saveGroqKey(null) }) { Text("Quitar") }
+                    }
+                }
+                if (kind == EngineKind.GEMINI && geminiKeyCount > 0) {
+                    Choose("$geminiKeyCount claves guardadas",
+                        (0 until geminiKeyCount).map { it to "Quitar clave ${it + 1}" }) { index ->
+                        if (!busy) model.removeGeminiKey(index)
+                    }
                 }
                 TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey")))
-                }) { Text("Obtener clave en Google AI Studio") }
+                    val url = if (kind == EngineKind.GEMINI) "https://aistudio.google.com/apikey"
+                    else "https://console.groq.com/keys"
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }) { Text("Obtener clave de ${kind.title}") }
             }
             TextButton(onClick = { expanded = !expanded }) {
                 Text(if (expanded) "Ocultar preferencias" else "Preferencias de traducción")
@@ -481,7 +546,7 @@ private fun JobCard(
                         style = MaterialTheme.typography.bodySmall) }
                     val stats = job.stats
                     if (stats.requests > 0) {
-                        Text("Gemini: ${stats.requests} solicitudes · ${stats.retries} reintentos · " +
+                        Text("${stats.requests} solicitudes · ${stats.retries} reintentos · " +
                             "${stats.inputTokens} entrada / ${stats.outputTokens} salida / ${stats.thinkingTokens} razonamiento",
                             style = MaterialTheme.typography.bodySmall)
                     }
@@ -707,8 +772,12 @@ private val EngineKind.title get() = when (this) {
     EngineKind.OPUS_FAST -> "Opus-MT rápido"
     EngineKind.ML_KIT -> "ML Kit"
     EngineKind.GEMINI -> "Gemini"
+    EngineKind.GROQ -> "Groq"
     else -> checkNotNull(gemma).label
 }
+
+private val geminiModels = listOf("gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash",
+    "gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen")
 
 private val TranslationTone.title get() = when (this) {
     TranslationTone.NEUTRAL -> "Tono neutro"

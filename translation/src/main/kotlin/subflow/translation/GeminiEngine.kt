@@ -17,11 +17,19 @@ class GeminiEngine internal constructor(
     private val requestsPerMinute: Int,
     private val alternateModel: String?,
     private val limiter: GeminiRateLimiter,
+    private val keyPool: (() -> List<String>)? = null,
+    private val limiterForKey: (String) -> GeminiRateLimiter = { limiter },
     private val send: suspend (String, String, String) -> GeminiHttpResponse
 ) : TranslationEngine {
     constructor(model: String, apiKey: () -> String?, requestsPerMinute: Int = 8,
         alternateModel: String? = null, limiter: GeminiRateLimiter = GeminiRateLimiter()) :
-        this(model, apiKey, requestsPerMinute, alternateModel, limiter, { name, key, body ->
+        this(model, apiKey, requestsPerMinute, alternateModel, limiter, send = { name, key, body ->
+            runInterruptible(Dispatchers.IO) { sendRequest(name, key, body) }
+        })
+
+    constructor(model: String, keys: () -> List<String>, requestsPerMinute: Int,
+        alternateModel: String?, limiterForKey: (String) -> GeminiRateLimiter) :
+        this(model, { null }, requestsPerMinute, alternateModel, GeminiRateLimiter(), keys, limiterForKey, { name, key, body ->
             runInterruptible(Dispatchers.IO) { sendRequest(name, key, body) }
         })
 
@@ -31,6 +39,7 @@ class GeminiEngine internal constructor(
     override val contextRadius = 5
     override val contextUsesSourceLines = true
     private var activeModel = model
+    private var preferredKeyIndex = 0
     private var observer: (EngineEvent) -> Unit = {}
 
     init {
@@ -51,24 +60,49 @@ class GeminiEngine internal constructor(
 
     override suspend fun translate(units: List<TranslationUnit>, options: TranslationOptions): Map<Int, String> {
         if (units.isEmpty()) return emptyMap()
-        val key = runInterruptible(Dispatchers.IO, apiKey)?.trim()
-            ?.takeIf { it.isNotEmpty() && it.none { char -> char.isWhitespace() || char.isISOControl() } }
-            ?: throw TranslationException("Configura una clave de Gemini válida")
+        val keys = runInterruptible(Dispatchers.IO) { keyPool?.invoke() ?: listOfNotNull(apiKey()) }
+            .map(String::trim).filter { it.isNotEmpty() && it.none { char -> char.isWhitespace() || char.isISOControl() } }
+            .distinct()
+        if (keys.isEmpty()) throw TranslationException("Configura una clave de Gemini válida")
         val body = geminiRequest(units, options).toString()
+        var quotaFailure: TranslationUnavailable? = null
+        val start = preferredKeyIndex % keys.size
+        for (offset in keys.indices) {
+            val index = (start + offset) % keys.size
+            val key = keys[index]
+            try {
+                val answer = translateUsingKey(key, body, units, keys.size > 1)
+                preferredKeyIndex = index
+                return answer
+            } catch (failure: TranslationUnavailable) {
+                if (failure.httpStatus != 429) throw failure
+                quotaFailure = failure
+                if (offset < keys.lastIndex) {
+                    observer(EngineEvent.Switched("Gemini · clave alternativa", "Límite HTTP 429"))
+                }
+            }
+        }
+        throw checkNotNull(quotaFailure)
+    }
+
+    private suspend fun translateUsingKey(key: String, body: String, units: List<TranslationUnit>,
+        rotateOnLimit: Boolean): Map<Int, String> {
         return try {
-            translateOn(activeModel, key, body, units)
+            translateOn(activeModel, key, body, units, rotateOnLimit)
         } catch (failure: TranslationUnavailable) {
             val alternate = alternateModel
             if (failure.httpStatus != 503 || alternate == null || alternate == activeModel) throw failure
             activeModel = alternate
             observer(EngineEvent.Switched(alternate, failure.message.orEmpty()))
-            translateOn(alternate, key, body, units, switchingModel = true)
+            translateOn(alternate, key, body, units, rotateOnLimit, switchingModel = true)
         }
     }
 
     private suspend fun translateOn(name: String, key: String, body: String, units: List<TranslationUnit>,
-        switchingModel: Boolean = false): Map<Int, String> {
+        rotateOnLimit: Boolean, switchingModel: Boolean = false): Map<Int, String> {
+        val limiter = limiterForKey(key)
         for (attempt in 0 until ATTEMPTS) {
+            observer(EngineEvent.Diagnostic("gemini waiting attempt=${attempt + 1}"))
             val response = limiter.request(requestsPerMinute) {
                 if (attempt > 0 || switchingModel) observer(EngineEvent.Retry)
                 observer(EngineEvent.Request)
@@ -88,6 +122,7 @@ class GeminiEngine internal constructor(
                     null
                 }
             } ?: continue
+            observer(EngineEvent.Diagnostic("gemini response status=${response.code}"))
             if (response.code in 200..299) {
                 geminiUsage(response.body)?.let(observer)
                 try {
@@ -111,6 +146,7 @@ class GeminiEngine internal constructor(
                 response.code == 429 && (retryDelayMillis(response) ?: 0) > MAX_INLINE_WAIT_MS) {
                 throw TranslationUnavailable(message, response.code)
             }
+            if (response.code == 429 && rotateOnLimit) throw TranslationUnavailable(message, 429)
         }
         error("Retry loop exhausted")
     }
@@ -118,8 +154,12 @@ class GeminiEngine internal constructor(
 
 internal data class GeminiHttpResponse(val code: Int, val body: String, val retryAfter: String? = null)
 
-private fun sendRequest(model: String, key: String, body: String): GeminiHttpResponse {
-        val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+private fun sendRequest(model: String, key: String, body: String) = sendCloudRequest(
+    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent", "x-goog-api-key", key, body
+)
+
+internal fun sendCloudRequest(endpoint: String, header: String, auth: String, body: String): GeminiHttpResponse {
+        val url = URL(endpoint)
         val connection = url.openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "POST"
@@ -128,7 +168,7 @@ private fun sendRequest(model: String, key: String, body: String): GeminiHttpRes
             connection.instanceFollowRedirects = false
             connection.doOutput = true
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            connection.setRequestProperty("x-goog-api-key", key)
+            connection.setRequestProperty(header, auth)
             val data = body.encodeToByteArray()
             connection.setFixedLengthStreamingMode(data.size)
             connection.outputStream.use { it.write(data) }
@@ -188,7 +228,7 @@ internal fun geminiUsage(body: String): EngineEvent.Usage? = runCatching {
         usage["thoughtsTokenCount"]?.jsonPrimitive?.longOrNull ?: 0L)
 }.getOrNull()
 
-private val schema = Json.parseToJsonElement("""
+internal val translationSchema = Json.parseToJsonElement("""
     {"type":"object","additionalProperties":false,"required":["translations"],"properties":{
       "translations":{"type":"array","items":{"type":"object","additionalProperties":false,
         "required":["id","text"],"properties":{"id":{"type":"integer"},"text":{"type":"string"}}}}}}
@@ -242,7 +282,7 @@ internal fun geminiRequest(units: List<TranslationUnit>, options: TranslationOpt
         put("contents", buildJsonArray { add(content(payload.toString())) })
         put("generationConfig", buildJsonObject {
             put("responseMimeType", "application/json")
-            put("responseJsonSchema", schema)
+            put("responseJsonSchema", translationSchema)
             put("temperature", 0.2)
         })
     }
@@ -262,6 +302,13 @@ internal fun decode(body: String, units: List<TranslationUnit>): Map<Int, String
         val parts = result.getValue("content").jsonObject.getValue("parts").jsonArray
         val json = parts.filter { it.jsonObject["thought"]?.jsonPrimitive?.booleanOrNull != true }
             .joinToString("") { it.jsonObject.getValue("text").jsonPrimitive.content }
+        return decodeTranslationJson(json, units)
+    } catch (exception: Exception) {
+        throw TranslationException("Gemini returned a blocked, incomplete or invalid response", exception)
+    }
+}
+
+internal fun decodeTranslationJson(json: String, units: List<TranslationUnit>): Map<Int, String> {
         val output = Json.parseToJsonElement(json).jsonObject
         require(output.keys == setOf("translations"))
         val expected = units.map { it.id }.toSet()
@@ -277,7 +324,4 @@ internal fun decode(body: String, units: List<TranslationUnit>): Map<Int, String
         }
         require(translations.keys == expected)
         return translations
-    } catch (exception: Exception) {
-        throw TranslationException("Gemini returned a blocked, incomplete or invalid response", exception)
-    }
 }

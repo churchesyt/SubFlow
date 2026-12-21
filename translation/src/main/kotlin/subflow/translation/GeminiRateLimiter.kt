@@ -19,7 +19,7 @@ class GeminiRateLimiter internal constructor(
         val interval = (60_000L + rpm - 1) / rpm
         val cooldown = (blockedUntil?.minus(nowMs) ?: 0L).coerceAtLeast(0)
         if (cooldown > MAX_INLINE_WAIT_MS) {
-            throw TranslationUnavailable("Gemini pidió esperar ${(cooldown + 999) / 1_000} s", 429)
+            throw TranslationUnavailable("El proveedor pidió esperar ${(cooldown + 999) / 1_000} s", 429)
         }
         val spacing = previousStart?.let { interval - (nowMs - it) } ?: 0L
         val waitMs = maxOf(cooldown, spacing)

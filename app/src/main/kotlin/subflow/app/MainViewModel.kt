@@ -57,8 +57,10 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
     val selected = _selected.asStateFlow()
     private val _busy = MutableStateFlow(false)
     val busy = _busy.asStateFlow()
-    private val _keyStored = MutableStateFlow(false)
-    val keyStored = _keyStored.asStateFlow()
+    private val _geminiKeyCount = MutableStateFlow(0)
+    val geminiKeyCount = _geminiKeyCount.asStateFlow()
+    private val _groqKeyStored = MutableStateFlow(false)
+    val groqKeyStored = _groqKeyStored.asStateFlow()
     private val _preview = MutableStateFlow<Preview?>(null)
     val preview = _preview.asStateFlow()
     private val _message = MutableStateFlow<String?>(null)
@@ -80,7 +82,10 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
                 repository.load()
                 _installedModels.value = app.localModels.installed()
                 _selected.value = jobs.value.filter { it.config == null }.map { it.id }.toSet() + _selected.value
-                _keyStored.value = withContext(Dispatchers.IO) { app.engines.geminiKey.read() != null }
+                withContext(Dispatchers.IO) {
+                    _geminiKeyCount.value = app.engines.geminiKey.readKeys().size
+                    _groqKeyStored.value = app.engines.groqKey.read() != null
+                }
             } catch (failure: Exception) {
                 if (failure is CancellationException) throw failure
                 _message.value = failure.message ?: "No se pudo abrir el historial"
@@ -125,10 +130,24 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun saveKey(key: String?) = task {
+    fun addGeminiKeys(input: String) = task {
+        _geminiKeyCount.value = withContext(Dispatchers.IO) {
+            app.engines.geminiKey.updateKeys { it + input.lines() }
+        }
+        _message.value = "Claves de Gemini guardadas"
+    }
+
+    fun removeGeminiKey(index: Int) = task {
+        _geminiKeyCount.value = withContext(Dispatchers.IO) {
+            app.engines.geminiKey.updateKeys { keys -> keys.filterIndexed { position, _ -> position != index } }
+        }
+        _message.value = "Clave eliminada"
+    }
+
+    fun saveGroqKey(key: String?) = task {
         withContext(Dispatchers.IO) {
-            app.engines.geminiKey.store(key)
-            _keyStored.value = app.engines.geminiKey.read() != null
+            app.engines.groqKey.store(key)
+            _groqKeyStored.value = app.engines.groqKey.read() != null
         }
         _message.value = if (key.isNullOrBlank()) "Clave eliminada" else "Clave guardada"
     }
@@ -143,9 +162,12 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         config.createEngine(app.engines).use { engine ->
             require(engine.supportsSource(config.language)) { "El motor no admite este idioma" }
         }
-        if (config.kind == EngineKind.GEMINI) {
-            require(withContext(Dispatchers.IO) { app.engines.geminiKey.read() != null }) {
-                "Guarda una clave de Gemini antes de traducir"
+        if (config.kind.cloud) {
+            require(withContext(Dispatchers.IO) {
+                if (config.kind == EngineKind.GEMINI) app.engines.geminiKey.readKeys().isNotEmpty()
+                else app.engines.groqKey.read() != null
+            }) {
+                "Guarda una clave del motor antes de traducir"
             }
         }
         for (id in ids) repository.update(id) { it.copy(config = config, error = null) }
@@ -260,10 +282,15 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
         return proposed
     }
 
-    fun deleteTranslation(id: String) = task {
-        repository.deleteTranslation(id)
-        if (_preview.value?.id == id) _preview.value = null
-        _message.value = "Traducción borrada del historial"
+    fun deleteTranslation(id: String) = deleteTranslations(listOf(id))
+
+    fun deleteTranslations(ids: List<String>) = task {
+        for (id in ids) {
+            repository.deleteTranslation(id)
+            if (_preview.value?.id == id) _preview.value = null
+        }
+        _message.value = if (ids.size == 1) "Traducción borrada del historial"
+            else "${ids.size} traducciones borradas del historial"
     }
 
     suspend fun saveEdits(id: String, changes: Map<Int, String>): String? {
@@ -317,7 +344,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
 
     fun languageSupported(language: String, kind: EngineKind): Boolean = when (kind) {
         EngineKind.ML_KIT -> MlKitEngine().supportsSource(language)
-        EngineKind.GEMINI -> language != "es"
+        EngineKind.GEMINI, EngineKind.GROQ -> language != "es"
         else -> language == "en"
     }
 

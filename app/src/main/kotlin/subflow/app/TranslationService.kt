@@ -105,7 +105,7 @@ class TranslationService : Service() {
                             val subtitle = repository.document(stored)
                             val options = config.options()
                             val needsEngine = engine == null || config != currentConfig ||
-                                config.kind == EngineKind.GEMINI || config.localFallback != null
+                                config.kind.cloud || config.localFallback != null
                             if (needsEngine) {
                                 engine?.close()
                                 currentConfig = null
@@ -113,13 +113,22 @@ class TranslationService : Service() {
                                 engine = config.createEngine(app.engines)
                             }
                             val currentEngine = checkNotNull(engine)
+                            val diagnostic: ((String) -> Unit)? =
+                                if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                                    { stage -> android.util.Log.d("SubFlowTranslate", "job=${id.take(8)} engine=${config.kind.name} $stage") }
+                                } else null
                             currentEngine.observe { event ->
                                 activeStats = activeStats.record(event)
+                                diagnostic?.invoke(when (event) {
+                                    is EngineEvent.Diagnostic -> event.stage
+                                    else -> "engine event=${event.javaClass.simpleName}"
+                                })
                                 if (event is EngineEvent.Switched) app.activeJob.update { job ->
                                     job?.copy(engineSwitch = activeStats.lastSwitch)
                                 }
                             }
                             if (needsEngine) {
+                                diagnostic?.invoke("prepare start")
                                 app.activeJob.update { it?.copy(preparingModel = true) }
                                 notifications.notify(NOTIFICATION, notification("Preparando ${stored.name}", 0, 0))
                                 currentEngine.prepare(options) { fraction ->
@@ -130,12 +139,13 @@ class TranslationService : Service() {
                                     ))
                                 }
                                 currentConfig = config
+                                diagnostic?.invoke("prepare done")
                             }
                             app.activeJob.update { it?.copy(preparingModel = false) }
                             val title = "${active.index}/${active.totalFiles} · ${stored.name}"
                             notifications.notify(NOTIFICATION, notification(title, stored.total, stored.replacements.size))
                             val translations = SubtitleTranslator().translate(
-                                subtitle, currentEngine, options, stored.replacements
+                                subtitle, currentEngine, options, stored.replacements, onDiagnostic = diagnostic
                             ) { added, progress ->
                                 withContext(NonCancellable) {
                                     repository.update(id) { it.copy(replacements = it.replacements + added, stats = snapshot()) }

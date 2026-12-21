@@ -16,10 +16,12 @@ class SubtitleTranslator {
         engine: TranslationEngine,
         options: TranslationOptions,
         completed: Map<Int, String> = emptyMap(),
+        onDiagnostic: ((String) -> Unit)? = null,
         onCheckpoint: suspend (Map<Int, String>, TranslationProgress) -> Unit = { _, _ -> }
     ): Map<Int, String> {
         require(engine.supportsSource(options.sourceLanguage)) { "Unsupported source language" }
         require(engine.batchSize > 0)
+        onDiagnostic?.invoke("grouping fragments")
         val english = options.sourceLanguage.substringBefore('-').equals("en", ignoreCase = true)
         val groups = group(document).map { group ->
             if (english) group.map { it.copy(text = normalizeEnglish(it.text)) } else group
@@ -46,6 +48,7 @@ class SubtitleTranslator {
                 end++
             }
             val batch = pending.subList(cursor, end)
+            onDiagnostic?.invoke("batch start completed=${result.size} total=${texts.size} firstGroup=${batch.first()} groups=${batch.size}")
             val radius = engine.contextRadius
             val requests = batch.map { index ->
                 val group = groups[index]
@@ -68,11 +71,12 @@ class SubtitleTranslator {
             val delta = mutableMapOf<Int, String>()
             try {
                 val translated = if (directRequests.isEmpty()) emptyMap()
-                else checkedTranslate(engine, directRequests, options)
+                else checkedTranslate(engine, directRequests, options, onDiagnostic)
+                onDiagnostic?.invoke("restoring groups=${requests.size} direct=${directRequests.size}")
                 for (work in requests) {
                     val answer = translated[work.unit.id]
                     val values = answer?.let { restore(work.prepared, clean(it)) } ?: translateWithTerms(
-                        work.group, work.unit, work.terms, engine, options
+                        work.group, work.unit, work.terms, engine, options, onDiagnostic
                     )
                     val polished = polishSubtitleParts(values, work.group.map { it.text }, options)
                     for ((segment, value) in work.group.zip(polished)) {
@@ -85,7 +89,9 @@ class SubtitleTranslator {
             }
             document.validateReplacements(delta)
             result.putAll(delta)
+            onDiagnostic?.invoke("checkpoint start fragments=${result.size}/${texts.size}")
             onCheckpoint(delta.toMap(), TranslationProgress(result.size, texts.size))
+            onDiagnostic?.invoke("checkpoint done fragments=${result.size}/${texts.size}")
             cursor = end
         }
         return result.toMap()
@@ -93,12 +99,13 @@ class SubtitleTranslator {
 
     private suspend fun translateWithTerms(
         group: List<TranslationPart>, context: TranslationUnit, terms: Terminology,
-        engine: TranslationEngine, options: TranslationOptions
+        engine: TranslationEngine, options: TranslationOptions, onDiagnostic: ((String) -> Unit)?
     ): List<String> {
+        onDiagnostic?.invoke("local fragments group=${context.id} fragments=${group.size}")
         val chunks = group.map { terms.split(it.text) }
         if (chunks.all { parts -> parts.none { it.replacement != null } }) {
             val request = context.copy(text = group.joinToString(" ") { it.text }, placeholders = emptyList())
-            val response = checkedTranslate(engine, listOf(request), options).getValue(request.id)
+            val response = checkedTranslate(engine, listOf(request), options, onDiagnostic).getValue(request.id)
             return redistribute(clean(response), group)
         }
         val pending = chunks.flatten().filter { it.replacement == null && it.source.isNotBlank() }
@@ -106,7 +113,7 @@ class SubtitleTranslator {
             context.copy(id = index, text = part.source.trim(), placeholders = emptyList())
         }
         val responses = mutableMapOf<Int, String>()
-        for (batch in requests.chunked(engine.batchSize)) responses += checkedTranslate(engine, batch, options)
+        for (batch in requests.chunked(engine.batchSize)) responses += checkedTranslate(engine, batch, options, onDiagnostic)
         var index = 0
         return chunks.map { parts ->
             parts.joinToString("") { part ->
@@ -124,15 +131,19 @@ class SubtitleTranslator {
 }
 
 private suspend fun checkedTranslate(
-    engine: TranslationEngine, requests: List<TranslationUnit>, options: TranslationOptions
+    engine: TranslationEngine, requests: List<TranslationUnit>, options: TranslationOptions,
+    onDiagnostic: ((String) -> Unit)? = null
 ): Map<Int, String> {
+    onDiagnostic?.invoke("translate start groups=${requests.size} characters=${requests.sumOf { it.text.length }}")
     val replies = engine.translate(requests, options).toMutableMap()
+    onDiagnostic?.invoke("translate response groups=${replies.size}")
     if (replies.keys != requests.map { it.id }.toSet() || replies.values.any { clean(it).isEmpty() }) {
         throw TranslationException("The engine returned missing or invalid subtitle text")
     }
     if (!options.sourceLanguage.substringBefore('-').equals("en", ignoreCase = true)) return replies
     val suspect = requests.filter { translationDefectScore(replies.getValue(it.id), options) > 0 }
     if (suspect.isEmpty()) return replies
+    onDiagnostic?.invoke("quality retry groups=${suspect.size}")
     val corrected = try {
         engine.translate(suspect.map {
             it.copy(previous = if (engine.supportsPlaceholders) it.previous else emptyList(),

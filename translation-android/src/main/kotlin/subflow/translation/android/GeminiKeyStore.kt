@@ -23,6 +23,21 @@ class GeminiKeyStore(context: Context, private val fileName: String = "subflow_g
 
     fun read(): String? = preferences.getString("api_key", null)
 
+    fun readKeys(): List<String> = preferences.getString("api_keys", null)?.lines()
+        ?: listOfNotNull(read())
+
+    @Synchronized
+    fun updateKeys(change: (List<String>) -> List<String>): Int {
+        val keys = change(readKeys()).map(String::trim).filter(String::isNotEmpty).distinct()
+        require(keys.size <= 10 && keys.all { key -> key.length <= 256 && key.none { it.isWhitespace() || it.isISOControl() } }) {
+            "Introduce hasta diez claves válidas, una por línea"
+        }
+        val editor = preferences.edit().remove("api_key")
+        if (keys.isEmpty()) editor.remove("api_keys") else editor.putString("api_keys", keys.joinToString("\n"))
+        check(editor.commit()) { "No se pudieron guardar las claves" }
+        return keys.size
+    }
+
     /** Run on a worker dispatcher. Returns after the change reaches disk. */
     fun store(value: String?) {
         val key = value?.trim()?.takeIf(String::isNotEmpty)

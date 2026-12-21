@@ -54,4 +54,5 @@ sealed interface EngineEvent {
     data class Usage(val input: Long, val output: Long, val thinking: Long) : EngineEvent
     data class LocalTokens(val output: Int) : EngineEvent
     data class Switched(val engine: String, val reason: String) : EngineEvent
+    data class Diagnostic(val stage: String) : EngineEvent
 }

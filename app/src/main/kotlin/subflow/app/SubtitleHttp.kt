@@ -26,6 +26,9 @@ internal class SubtitleHttp(private val minimumIntervalMs: Long = 700) {
     private val mutex = Mutex()
     private var nextMs: Long? = null
 
+    suspend fun image(uri: URI, hosts: (String) -> Boolean): ByteArray =
+        request(uri, hosts, quick = true) { _, input, _, _ -> readBytes(input, 512 * 1024) }
+
     suspend fun html(uri: URI, hosts: (String) -> Boolean): Pair<URI, String> =
         request(uri, hosts, quick = true) { final, input, _, _ ->
             final to readBytes(input, 2 * 1024 * 1024).decodeToString()

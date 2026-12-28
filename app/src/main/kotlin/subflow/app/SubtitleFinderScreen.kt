@@ -41,7 +41,7 @@ import java.util.Locale
 internal fun SubtitleFinderScreen(finder: SubtitleFinder, state: FinderState) {
     val context = LocalContext.current
     val create = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        finder.finishSave(it.data?.data)
+        finder.finishSave(it.data?.data, it.data?.flags ?: 0)
     }
     LaunchedEffect(state.launchSave) {
         if (state.launchSave) state.pendingSave?.let { file ->
@@ -89,6 +89,12 @@ internal fun SubtitleFinderScreen(finder: SubtitleFinder, state: FinderState) {
             }
         } else {
             item {
+                if (state.calendarEpisode != null) {
+                    Text("Episodio ${state.calendarEpisode} en AniList",
+                        style = MaterialTheme.typography.titleMedium)
+                    Text("Ajusta temporada y episodio si la edición usa otra numeración.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 OutlinedTextField(state.title, { value -> finder.edit { it.copy(title = value.take(180)) } },
                     label = { Text("Título de la serie") }, singleLine = true, enabled = !state.busy,
                     modifier = Modifier.fillMaxWidth())
@@ -158,6 +164,7 @@ internal fun SubtitleFinderScreen(finder: SubtitleFinder, state: FinderState) {
                                 .takeUnless { it.isBlank() || hit.language == "und" } ?: "Idioma desconocido")
                             add(hit.provider.label)
                             if (hit.format.isNotBlank()) add(hit.format.uppercase(Locale.ROOT))
+                            else add("Formato por confirmar")
                             add(when {
                                 hit.signs -> "Carteles"
                                 hit.forced -> "Forzada"
@@ -166,13 +173,15 @@ internal fun SubtitleFinderScreen(finder: SubtitleFinder, state: FinderState) {
                                 else -> "Diálogo"
                             })
                             hit.score?.let { add("Puntuación ${String.format(Locale.getDefault(), "%.1f", it)}") }
+                            hit.downloads?.let { add("$it descargas") }
+                            hit.seeders?.let { add("$it semillas") }
                             hit.size?.let { add("${it / 1024} KiB") }
                         }
                         Text(if (hit.unavailable == null) metadata.joinToString(" · ") else
                             "${hit.provider.label} · ${hit.unavailable}", style = MaterialTheme.typography.bodySmall)
                         if (hit.unavailable == null) Row {
                             TextButton(onClick = { finder.download(hit, false) }, enabled = !state.busy) {
-                                Text("Guardar sin traducir")
+                                Text("Descargar")
                             }
                             if (!hit.spanish) TextButton(onClick = { finder.download(hit, true) }, enabled = !state.busy) {
                                 Text("Traducir")

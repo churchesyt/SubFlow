@@ -121,6 +121,26 @@ Las descargas XZ y ZIP se abren automáticamente y el resultado se guarda en UTF
 
 AnimeTosho y TsukiHime consultan los catálogos del episodio y comprueban títulos alternativos, temporada y número. Las pistas aparecen conforme llegan. Puedes pulsar **Detener búsqueda** para conservar y usar los resultados parciales. Si un proveedor agota su tiempo de espera, sus pistas encontradas siguen disponibles. Si un release está indexado pero no tiene una pista extraída que SubFlow pueda descargar, aparece con ese estado.
 
+### Subtítulos desde el calendario
+
+En **Agenda**, abre un anime y pulsa **Subtítulos** junto al episodio. Confirma la temporada y el episodio que usa la edición y pulsa **Buscar**. **Descargar** guarda la pista en el dispositivo y **Traducir** la añade a la cola con el idioma de origen. **Agenda → Biblioteca** muestra las descargas y el estado de las traducciones iniciadas desde el calendario. Si la fuente publica puntuación, descargas o semillas, SubFlow las etiqueta por separado.
+
+| Proveedor | Acceso y límites |
+| --- | --- |
+| AnimeTosho | API JSON pública sin clave. Su documentación pública no especifica una cuota numérica. [Documentación](https://animetosho.org/about) |
+| TsukiHime | API pública con límite orientativo de unas 200 solicitudes por minuto por IP. [Documentación](https://tsukihime.org/api-docs) |
+| OpenSubtitles | Requiere clave de aplicación. El proveedor documenta hasta 20 descargas diarias para cuentas gratuitas autenticadas. La integración actual usa la clave de aplicación y está sujeta a la cuota que devuelva el servidor. [Cuotas](https://opensubtitles.tawk.help/article/about-the-api) |
+| SubDL | Requiere clave para buscar. El plan gratuito ofrece 2.000 solicitudes diarias y el endpoint de descarga anónima aplica 300 descargas diarias por IP. [Planes](https://subdl.com/pro) · [API](https://subdl.com/api-doc) |
+| Subtitle Cat | Fuente web opcional para pistas SRT disponibles. La búsqueda usa el HTML público. [Sitio](https://www.subtitlecat.com/) |
+
+### Seguimiento automático
+
+Abre **Agenda → anime → Seguir anime**. Ajusta título, temporada y desfase si AniList y el proveedor numeran distinto. Por ejemplo, un desfase de `-12` busca como episodio 1 el episodio 13 de AniList. Si activas la selección automática, elige la carpeta de destino y concede acceso. Con la selección desactivada, SubFlow avisa cuando encuentra una pista para que la elijas tú.
+
+WorkManager revisa los episodios emitidos desde que activaste el seguimiento. La frecuencia mínima es de 15 minutos y Android puede aplazar una revisión. Si todavía no existe una pista o el proveedor falla, vuelve a revisar en el siguiente ciclo. Con traducción automática, primero busca español y, si no hay, guarda el original en inglés y traduce a español con el motor elegido. Si la nube falla, conserva los fragmentos ya guardados. La opción de respaldo usa ML Kit cuando el modelo español ya está descargado.
+
+SubFlow guarda los archivos en `Anime [AniList ID]/Temporada NN` dentro de la carpeta elegida. **Agenda → Biblioteca** muestra el estado y permite abrir los archivos guardados.
+
 Para verificar el buscador sin claves y sin empaquetar una APK, ejecuta en PowerShell con el SDK configurado.
 
 ```powershell

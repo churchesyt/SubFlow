@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -57,6 +58,7 @@ internal fun SubFlowScreen(model: MainViewModel) {
     val preview by model.preview.collectAsStateWithLifecycle()
     val message by model.message.collectAsStateWithLifecycle()
     var history by rememberSaveable { mutableStateOf(false) }
+    var calendarOpen by rememberSaveable { mutableStateOf(false) }
     var modelsOpen by rememberSaveable { mutableStateOf(false) }
     var exporting by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
@@ -113,13 +115,26 @@ internal fun SubFlowScreen(model: MainViewModel) {
     val currentPreview = preview
     val previewJob = jobs.find { it.id == currentPreview?.id }
     val finder by model.finder.state.collectAsStateWithLifecycle()
-    LaunchedEffect(finder.open) {
-        if (finder.open) history = false
+    val calendarEntries by model.finder.libraryEntries.collectAsStateWithLifecycle()
+    val calendarState = rememberSaveableStateHolder()
+    LaunchedEffect(finder.queued) {
+        if (finder.queued) {
+            calendarOpen = false
+            history = false
+            model.finder.edit { it.copy(queued = false) }
+        }
     }
-    BackHandler(currentPreview != null || modelsOpen || finder.open) {
+    LaunchedEffect(finder.open, finder.calendarEpisode) {
+        if (finder.open) {
+            history = false
+            if (finder.calendarEpisode == null) calendarOpen = false
+        }
+    }
+    BackHandler(currentPreview != null || modelsOpen || finder.open || calendarOpen) {
         when {
             finder.settings -> model.finder.edit { it.copy(settings = false) }
             finder.open -> model.finder.close()
+            calendarOpen -> calendarOpen = false
             modelsOpen -> modelsOpen = false
             else -> model.closePreview()
         }
@@ -179,6 +194,8 @@ internal fun SubFlowScreen(model: MainViewModel) {
                     title = {
                         if (finder.open) {
                             Text(if (finder.settings) "Proveedores" else "Buscar subtítulos")
+                        } else if (calendarOpen) {
+                            Text("Calendario de anime")
                         } else if (modelsOpen) {
                             Text("Modelos locales", style = MaterialTheme.typography.titleLarge)
                         } else if (previewJob == null) {
@@ -200,6 +217,7 @@ internal fun SubFlowScreen(model: MainViewModel) {
                         if (finder.open) TextButton(onClick = {
                             if (finder.settings) model.finder.edit { it.copy(settings = false) } else model.finder.close()
                         }) { Text("Volver") }
+                        else if (calendarOpen) TextButton(onClick = { calendarOpen = false }) { Text("Inicio") }
                         else if (modelsOpen) TextButton(onClick = { modelsOpen = false }) { Text("Volver") }
                         else if (previewJob != null) TextButton(onClick = model::closePreview) { Text("Volver") }
                     },
@@ -207,7 +225,7 @@ internal fun SubFlowScreen(model: MainViewModel) {
                         if (finder.open) {
                             if (!finder.settings) TextButton(onClick = { model.finder.edit { it.copy(settings = true) } },
                                 enabled = !finder.busy) { Text("Proveedores") }
-                        } else if (!modelsOpen && previewJob == null) {
+                        } else if (!calendarOpen && !modelsOpen && previewJob == null) {
                             TextButton(onClick = { modelsOpen = true }) { Text("Modelos") }
                             Choose(theme.title, ThemeMode.entries.map { it to it.title }, model::setTheme)
                         } else if (!modelsOpen && previewJob != null) {
@@ -221,6 +239,13 @@ internal fun SubFlowScreen(model: MainViewModel) {
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
                 if (finder.open) {
                     SubtitleFinderScreen(model.finder, finder)
+                } else if (calendarOpen) {
+                    calendarState.SaveableStateProvider("calendar") {
+                        AnimeCalendarScreen(config, calendarEntries, jobs, {
+                            calendarOpen = false
+                            model.showPreview(it)
+                        }, model.finder::openEpisode)
+                    }
                 } else if (modelsOpen) {
                     LocalModelsScreen(model)
                 } else if (currentPreview != null && previewJob != null) {
@@ -229,11 +254,13 @@ internal fun SubFlowScreen(model: MainViewModel) {
                     Column(Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                             SegmentedButton(selected = !history, onClick = { history = false },
-                                shape = SegmentedButtonDefaults.itemShape(0, 3)) { Text("Traducir") }
+                                shape = SegmentedButtonDefaults.itemShape(0, 4)) { Text("Traducir") }
                             SegmentedButton(selected = false, onClick = model.finder::open,
-                                shape = SegmentedButtonDefaults.itemShape(1, 3)) { Text("Buscar") }
+                                shape = SegmentedButtonDefaults.itemShape(1, 4)) { Text("Buscar") }
                             SegmentedButton(selected = history, onClick = { history = true },
-                                shape = SegmentedButtonDefaults.itemShape(2, 3)) { Text("Historial") }
+                                shape = SegmentedButtonDefaults.itemShape(2, 4)) { Text("Historial") }
+                            SegmentedButton(selected = false, onClick = { calendarOpen = true },
+                                shape = SegmentedButtonDefaults.itemShape(3, 4)) { Text("Agenda") }
                         }
                         val unfinished = jobs.filter { it.status != JobStatus.DONE }
                         val completed = jobs.filter { it.status == JobStatus.DONE }

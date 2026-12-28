@@ -2,7 +2,9 @@ package subflow.translation.android
 
 import com.google.mlkit.common.MlKitException
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.currentCoroutineContext
@@ -85,6 +87,9 @@ class MlKitEngine(
     }
 
     companion object {
+        suspend fun spanishModelAvailable(): Boolean = RemoteModelManager.getInstance()
+            .isModelDownloaded(TranslateRemoteModel.Builder(TranslateLanguage.SPANISH).build()).await()
+
         val sourceLanguages: List<String>
             get() = TranslateLanguage.getAllLanguages().filter { it != TranslateLanguage.SPANISH }
     }

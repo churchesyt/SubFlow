@@ -74,6 +74,7 @@ internal class MainViewModel(application: Application) : AndroidViewModel(applic
             configure { it.copy(engine = EngineKind.ML_KIT.name, language = language) }
         }
         _message.value = "Subtítulo añadido. Revisa el idioma antes de traducir."
+        job.id
     }
 
     init {

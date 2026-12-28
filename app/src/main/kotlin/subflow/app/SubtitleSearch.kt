@@ -14,7 +14,7 @@ internal enum class Provider(val label: String) {
     SUBTITLE_CAT("Subtitle Cat")
 }
 
-internal data class EpisodeQuery(val title: String, val season: Int, val episode: Int) {
+internal data class EpisodeQuery(val title: String, val season: Int, val episode: Int, val allLanguages: Boolean = false) {
     init {
         require(title.isNotBlank() && title.length <= 180 && season in 0..99 && episode in 1..9999) {
             "Introduce un título y un episodio válidos"
@@ -28,7 +28,8 @@ internal data class SubtitleHit(
     val provider: Provider, val id: String, val release: String, val language: String,
     val format: String, val url: URI? = null, val size: Long? = null, val score: Double? = null,
     val forced: Boolean = false, val signs: Boolean = false, val default: Boolean = false,
-    val hearingImpaired: Boolean = false, val unavailable: String? = null, val releaseId: Long? = null
+    val hearingImpaired: Boolean = false, val unavailable: String? = null, val releaseId: Long? = null,
+    val downloads: Long? = null, val seeders: Long? = null
 ) {
     val spanish get() = language.substringBefore('-') == "es"
     val resultKey get() = "${provider.name}:${releaseId?.toString() ?: release}:$id"
@@ -57,7 +58,8 @@ internal class SubtitleSearch(private val timeoutMs: Long = 55_000) {
         val lock = Any()
         fun snapshot() = SearchResults(hits.values.sortedWith(compareBy<SubtitleHit> { it.unavailable != null }
             .thenBy { if (it.spanish) 0 else if (it.language == "en") 1 else 2 }
-            .thenByDescending { it.default }.thenByDescending { it.score ?: 0.0 }), errors.toMap())
+            .thenByDescending { it.default }.thenByDescending { it.score ?: 0.0 }
+            .thenByDescending { it.downloads ?: it.seeders ?: 0L }), errors.toMap())
         fun publish(provider: Provider, added: List<SubtitleHit> = emptyList(), error: String? = null) = synchronized(lock) {
             for (hit in added) hits[hit.resultKey] = hit
             if (error != null) errors[provider] = error

@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import subflow.translation.android.GeminiKeyStore
 
 internal data class FinderState(
     val open: Boolean = false,
@@ -27,6 +26,8 @@ internal data class FinderState(
     val season: String = "1",
     val episode: String = "",
     val settings: Boolean = false,
+    val calendarEpisode: Int? = null,
+    val queued: Boolean = false,
     val enabled: Set<Provider> = setOf(Provider.TOSHO, Provider.TSUKIHIME),
     val keyed: Set<Provider> = emptySet(),
     val base: String = DEFAULT_TOSHO,
@@ -39,30 +40,45 @@ internal data class FinderState(
     val message: String? = null,
     val saved: Pair<Uri, DownloadedSubtitle>? = null,
     val pendingSave: DownloadedSubtitle? = null,
+    val pendingEntry: CalendarLibraryEntry? = null,
     val launchSave: Boolean = false
 )
 
 internal class SubtitleFinder(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val queue: suspend (DownloadedSubtitle, String) -> Unit
+    private val queue: suspend (DownloadedSubtitle, String) -> String
 ) {
-    private val prefs = context.getSharedPreferences("subtitle_finder", Context.MODE_PRIVATE)
-    private val keys = listOf(Provider.OPEN, Provider.SUBDL).associateWith {
-        GeminiKeyStore(context, "subtitle_finder_${it.name.lowercase()}_secrets")
-    }
-    private val http = Provider.entries.associateWith { SubtitleHttp() }
+    private val app = context.applicationContext as SubFlowApplication
+    private val library = app.calendarLibrary
+    val libraryEntries = library.entries
+    private val catalog = app.providers
+    private val prefs = catalog.preferences
+    private val keys = catalog.keys
     private val search = SubtitleSearch()
-    private val mutable = MutableStateFlow(FinderState(enabled = Provider.entries.filterTo(mutableSetOf()) {
-        prefs.getBoolean(it.name, it == Provider.TOSHO || it == Provider.TSUKIHIME)
-    }, base = runCatching { toshoBase(prefs.getString("tosho_base", null) ?: DEFAULT_TOSHO) }.getOrDefault(DEFAULT_TOSHO)))
+    private val mutable = MutableStateFlow(FinderState(enabled = catalog.enabled(), base = catalog.base()))
     val state = mutable.asStateFlow()
     private var job: Job? = null
 
     fun edit(change: (FinderState) -> FinderState) = mutable.update(change)
 
     fun open() {
-        edit { it.copy(open = true) }
+        edit { it.copy(open = true, calendarEpisode = null) }
+        refreshKeys()
+    }
+
+    fun openEpisode(anime: CalendarAnime, episode: Int) {
+        job?.cancel()
+        edit {
+            it.copy(open = true, settings = false, calendarEpisode = episode, title = anime.name.take(180),
+                season = "1", episode = episode.toString(), searched = false, query = null,
+                results = SearchResults(emptyList(), emptyMap()), saved = null, message = null,
+                pendingSave = null, pendingEntry = null, launchSave = false)
+        }
+        refreshKeys()
+    }
+
+    private fun refreshKeys() {
         scope.launch {
             val available = withContext(Dispatchers.IO) {
                 keys.filterValues { runCatching { it.read() != null }.getOrDefault(false) }.keys.toSet()
@@ -73,7 +89,7 @@ internal class SubtitleFinder(
 
     fun close() {
         job?.cancel()
-        edit { it.copy(open = false, settings = false, pendingSave = null, launchSave = false) }
+        edit { it.copy(open = false, settings = false, pendingSave = null, pendingEntry = null, launchSave = false) }
     }
 
     fun video(uri: Uri?, fallback: String?) {
@@ -118,7 +134,8 @@ internal class SubtitleFinder(
 
     fun find() = work {
         val current = state.value
-        val query = EpisodeQuery(current.title.trim(), current.season.toIntOrNull() ?: -1, current.episode.toIntOrNull() ?: -1)
+        val query = EpisodeQuery(current.title.trim(), current.season.toIntOrNull() ?: -1,
+            current.episode.toIntOrNull() ?: -1, allLanguages = current.calendarEpisode != null)
         require(current.enabled.isNotEmpty()) { "Activa al menos un proveedor" }
         val providers = withContext(Dispatchers.IO) { current.enabled.associateWith { provider(it, current.base) } }
         val missing = providers.filterValues { it == null }.keys.associateWith { "Configura la clave en Proveedores" }
@@ -138,26 +155,67 @@ internal class SubtitleFinder(
         val query = checkNotNull(current.query)
         val service = withContext(Dispatchers.IO) { provider(hit.provider, current.base) }
             ?: throw IOException("Configura la clave del proveedor")
-        val file = withTimeout(55_000) { service.download(hit, query) }
+        val entry = current.calendarEpisode?.let {
+            CalendarLibraryEntry(java.util.UUID.randomUUID().toString(),
+                hit.release, hit.provider, hit.language, it)
+        }
+        if (entry != null) library.save(entry)
+        try {
+            val file = withTimeout(55_000) { service.download(hit, query) }
+            saveDownload(file, hit, translate, chooseFile, entry)
+        } catch (cancelled: CancellationException) {
+            val message = if (cancelled is TimeoutCancellationException) "Tiempo de espera agotado" else "Operación cancelada"
+            if (entry != null) library.save(entry.copy(error = message))
+            throw cancelled
+        } catch (failure: Exception) {
+            if (entry != null) library.save(entry.copy(error = providerError(failure)))
+            throw failure
+        }
+    }
+
+    private suspend fun saveDownload(file: DownloadedSubtitle, hit: SubtitleHit, translate: Boolean, chooseFile: Boolean,
+        entry: CalendarLibraryEntry?) {
         when {
             translate && !hit.spanish -> {
-                queue(file, hit.language)
-                edit { it.copy(open = false, message = null) }
+                val id = queue(file, hit.language)
+                if (entry != null) library.save(entry.copy(name = file.name, jobId = id))
+                edit { it.copy(open = false, calendarEpisode = null, queued = true, message = null) }
             }
-            chooseFile || Build.VERSION.SDK_INT < 29 -> edit { it.copy(pendingSave = file, launchSave = true) }
+            chooseFile || Build.VERSION.SDK_INT < 29 -> edit {
+                it.copy(pendingSave = file, pendingEntry = entry, launchSave = true)
+            }
             else -> {
                 val uri = writeDownloads(file)
+                if (entry != null) library.save(entry.copy(name = file.name, uri = uri.toString()))
                 edit { it.copy(saved = uri to file, message = "Guardado en Descargas") }
             }
         }
     }
 
-    fun finishSave(uri: Uri?) {
+    fun finishSave(uri: Uri?, flags: Int = 0) {
         val file = state.value.pendingSave ?: return
-        edit { it.copy(pendingSave = null, launchSave = false) }
-        if (uri == null) return
+        val entry = state.value.pendingEntry
+        edit { it.copy(pendingSave = null, pendingEntry = null, launchSave = false) }
+        if (uri == null) {
+            if (entry != null) library.save(entry.copy(error = "Guardado cancelado"))
+            return
+        }
         work {
-            write(uri, file)
+            try {
+                write(uri, file)
+                if (entry != null) {
+                    val readFlag = flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    if (readFlag != 0) runCatching {
+                        context.contentResolver.takePersistableUriPermission(uri, readFlag)
+                    }
+                    library.save(entry.copy(name = file.name, uri = uri.toString()))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (entry != null) library.save(entry.copy(error = providerError(failure)))
+                throw failure
+            }
             edit { it.copy(saved = uri to file, message = "Subtítulo guardado") }
         }
     }
@@ -166,21 +224,15 @@ internal class SubtitleFinder(
         val file = state.value.saved?.second ?: return@work
         val language = file.name.substringBeforeLast('.').substringAfterLast('.')
         if (language.substringBefore('-') != "es") {
-            queue(file, language)
-            edit { it.copy(open = false) }
+            val jobId = queue(file, language)
+            library.entries.value.firstOrNull { it.uri == state.value.saved?.first?.toString() }?.let {
+                library.save(it.copy(jobId = jobId))
+            }
+            edit { it.copy(open = false, calendarEpisode = null, queued = true) }
         }
     }
 
-    private fun provider(provider: Provider, base: String): SubtitleProvider? {
-        val client = http.getValue(provider)
-        return when (provider) {
-            Provider.TOSHO -> AnimeToshoProvider(base, ::rememberBase, client)
-            Provider.TSUKIHIME -> TsukiHimeProvider(client)
-            Provider.SUBTITLE_CAT -> SubtitleCatProvider(client)
-            Provider.OPEN -> runCatching { keys.getValue(provider).read() }.getOrNull()?.let { OpenSubtitlesProvider(it, client) }
-            Provider.SUBDL -> runCatching { keys.getValue(provider).read() }.getOrNull()?.let { SubDlProvider(it, client) }
-        }
-    }
+    private fun provider(provider: Provider, base: String) = catalog.create(provider, base, ::rememberBase)
 
     private suspend fun writeDownloads(file: DownloadedSubtitle): Uri = withContext(Dispatchers.IO) {
         val resolver = context.contentResolver
